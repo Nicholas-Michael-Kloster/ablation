@@ -15,6 +15,7 @@ Usage:
     ablation sunos    info|calls|render|dispatch    SunOS SPARC a.out
     ablation dynix    z-info|z-extract|cpio-info|cpio-extract|coff-info|coff-sections|coff-symbols|coff-comments|inventory  Sequent DYNIX/ptx
     ablation flexos   info|sections|fixups|symbols|disassemble|dat-info|dat-extract|pe386-info|inventory  IBM 4690 / FlexOS POS
+    ablation ccpm86   imd-info|fs-list|fs-extract|cmd-info|kernel-map|corpus-audit|kvm-boot|verify-proofs  Digital Research Concurrent CP/M-86 1.0
     ablation window   <binary> <va>         annotated disassembly window around a VA
     ablation profile  <binary> <va>         full function profile: strings + call args + sinks
     ablation cfg      <binary> <va>         control-flow graph for one function (hex VA)
@@ -3454,6 +3455,10 @@ def main():
     # flexos
     from ablation.flexos.cli import register_flexos_subparser
     register_flexos_subparser(sub)
+
+    # ccpm86
+    from ablation.ccpm86.cli import register_ccpm86_subparser
+    register_ccpm86_subparser(sub)
 
     # cb80
     from ablation.cb80.cli import register_cb80_subparser
