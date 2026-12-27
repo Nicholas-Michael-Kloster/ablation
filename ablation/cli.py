@@ -15,6 +15,7 @@ Usage:
     ablation sunos    info|calls|render|dispatch    SunOS SPARC a.out
     ablation dynix    z-info|z-extract|cpio-info|cpio-extract|coff-info|coff-sections|coff-symbols|coff-comments|inventory  Sequent DYNIX/ptx
     ablation flexos   info|sections|fixups|symbols|disassemble|dat-info|dat-extract|pe386-info|inventory  IBM 4690 / FlexOS POS
+    ablation cpm      68k-info|68k-disasm|cmd86-info|cmd86-disasm|prl-info|imd-info|imd-ls|imd-extract|inventory  Digital Research CP/M-68K, CP/M-86, .PRL/.SPR, .IMD
     ablation ccpm86   imd-info|fs-list|fs-extract|cmd-info|kernel-map|corpus-audit|kvm-boot|verify-proofs  Digital Research Concurrent CP/M-86 1.0
     ablation window   <binary> <va>         annotated disassembly window around a VA
     ablation profile  <binary> <va>         full function profile: strings + call args + sinks
@@ -3456,13 +3457,20 @@ def main():
     from ablation.flexos.cli import register_flexos_subparser
     register_flexos_subparser(sub)
 
-    # ccpm86
-    from ablation.ccpm86.cli import register_ccpm86_subparser
-    register_ccpm86_subparser(sub)
+    # ccpm86 (optional while sibling module lands)
+    try:
+        from ablation.ccpm86.cli import register_ccpm86_subparser
+        register_ccpm86_subparser(sub)
+    except ImportError:
+        pass
 
     # cb80
     from ablation.cb80.cli import register_cb80_subparser
     register_cb80_subparser(sub)
+
+    # cpm
+    from ablation.cpm.cli import register_cpm_subparser
+    register_cpm_subparser(sub)
 
     # cpm
     from ablation.cpm.cli import register_cpm_subparser
