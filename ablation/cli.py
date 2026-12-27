@@ -3472,10 +3472,6 @@ def main():
     from ablation.cpm.cli import register_cpm_subparser
     register_cpm_subparser(sub)
 
-    # cpm
-    from ablation.cpm.cli import register_cpm_subparser
-    register_cpm_subparser(sub)
-
     # powerfw
     p_powerfw = sub.add_parser('powerfw', help='IBM POWER UI3/LID, CHRP bootfile, OpenPOWER STB, pSeries PPS/PReP, mcode_ecc.outf, and IBM storage firmware analysis')
     p_powerfw.add_argument('arguments', nargs=argparse.REMAINDER, help='ui3-info, ui3-verify, ui3-extract, ui3-tarballs, chrp-info, stb-info, pseries-info, prep-scan, storage-info, mcode-info, or inventory arguments')
