@@ -128,6 +128,16 @@ def prepare_agent_path():
     os.environ["PATH"] = os.pathsep.join(entries)
 
 
+def user_shell_command():
+    """Return the user's own interactive CLI shell so they can run any AI agent they choose."""
+    if os.name == "nt":
+        return [os.environ.get("COMSPEC") or "cmd.exe"]
+    shell = str(os.environ.get("SHELL") or "").strip()
+    if shell and os.path.isfile(shell):
+        return [shell]
+    return ["/bin/bash"]
+
+
 def zoe_offline_command():
     return [sys.executable, "-m", "ablation.cli", "zoe", "--repl"]
 

@@ -2836,7 +2836,7 @@ def cmd_app(args):
     session_arg = getattr(args, 'session', None)
     no_agent = bool(getattr(args, 'no_agent', False))
     agent_name = getattr(args, 'agent', None)
-    mode = getattr(args, 'mode', None) or 'local-gem'
+    mode = getattr(args, 'mode', None)
     escalate_to = getattr(args, 'escalate_to', None) or 'handoff'
     initial_tab = str(getattr(args, 'tab', 'terminal') or 'terminal').strip().lower()
 
@@ -2855,7 +2855,7 @@ def cmd_app(args):
         cmd.append('--no-agent')
     elif agent_name:
         cmd.extend(['--agent', agent_name])
-    else:
+    elif mode:
         if mode in ('local-gem', 'gem-cascade'):
             raw_cmd = [
                 sys.executable,
@@ -2887,7 +2887,7 @@ def cmd_app(args):
             'dry_run': True,
             'zoe_server': server_res,
             'initial_tab': initial_tab,
-            'mode': mode,
+            'mode': mode or 'user-shell',
             'escalate_to': escalate_to,
             'lab_cli_args': cmd,
             'gem_workbench_ui': True,
@@ -2916,7 +2916,7 @@ def cmd_gui(args):
     session_arg = getattr(args, 'session', None)
     no_agent = bool(getattr(args, 'no_agent', False))
     agent_name = getattr(args, 'agent', None)
-    mode = getattr(args, 'mode', None) or 'zoe-auto'
+    mode = getattr(args, 'mode', None)
 
     if target:
         resolved_target = str(Path(target).expanduser().resolve())
@@ -2929,7 +2929,7 @@ def cmd_gui(args):
         cmd.append('--no-agent')
     elif agent_name:
         cmd.extend(['--agent', agent_name])
-    else:
+    elif mode:
         if mode in ('local-gem', 'gem-cascade'):
             raw_cmd = [
                 sys.executable,
@@ -4030,8 +4030,8 @@ def main():
         p_gui.add_argument(
             '--mode',
             choices=['zoe-auto', 'zoe-partition', 'zoe-eliza', 'zoe-local', 'local-gem', 'gem-cascade', 'amazon-ergo', 'bedrock', 'anthropic', 'openai', 'gemini', 'cli'],
-            default='zoe-auto',
-            help='embedded Zoe or local-model mode (default: zoe-auto)',
+            default=None,
+            help='optional integrated agent mode (default: embedded user shell CLI)',
         )
         p_gui.add_argument('--model', default=None, help='explicit local model ID override (e.g. gemma4:e4b, Qwen/Qwen4-35B-A3B)')
         p_gui.add_argument('--agent', default=None, help='optional alternate interactive CLI executable (e.g. agy, claude, codex, opencode, gemini, kimi)')
@@ -4051,8 +4051,8 @@ def main():
         p_app.add_argument(
             '--mode',
             choices=['zoe-partition', 'zoe-auto', 'zoe-eliza', 'zoe-local', 'local-gem', 'gem-cascade', 'amazon-ergo', 'bedrock', 'anthropic', 'openai', 'gemini', 'cli'],
-            default='zoe-partition',
-            help='Zoe RE or standalone local-model mode (default: zoe-partition)',
+            default=None,
+            help='optional integrated agent mode (default: embedded user shell CLI)',
         )
         p_app.add_argument('--model', default=None, help='explicit local model ID override (e.g. gemma4:e4b, Qwen/Qwen4-35B-A3B)')
         p_app.add_argument(

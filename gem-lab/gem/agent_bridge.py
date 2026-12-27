@@ -66,11 +66,22 @@ def is_zoe_offline_command(command):
     return command_name(args) == "ablation" and len(args) >= 2 and args[1] == "zoe"
 
 
+SHELL_COMMAND_NAMES = frozenset({
+    "bash", "sh", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "pwsh", "powershell", "cmd",
+})
+
+
+def is_interactive_shell_command(command):
+    if not command:
+        return False
+    return command_name(command) in SHELL_COMMAND_NAMES
+
+
 def prepare_agent_command(command, session):
     if not command:
         return command, ""
     command = list(command)
-    if is_zoe_offline_command(command):
+    if is_zoe_offline_command(command) or is_interactive_shell_command(command):
         return command, ""
     name = command_name(command)
     prompt = bridge_prompt(session)

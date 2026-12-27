@@ -6,7 +6,7 @@ import sys
 from . import __version__
 from .events import Session
 from metrix.agent import parse_agent_command
-from .launcher import default_agent, default_workspace, session_for_target, show_launch_error, zoe_offline_command
+from .launcher import default_agent, default_workspace, session_for_target, show_launch_error, user_shell_command, zoe_offline_command
 
 
 def session_path(value):
@@ -16,9 +16,6 @@ def session_path(value):
 def command_launch(args):
     try:
         args.workspace = str(default_workspace())
-        if not args.no_agent and not args.agent_command and not args.agent:
-            args.agent = None
-            args.zoe_offline = True
         target = command_desktop(args)
         if not isinstance(target, Path):
             return target
@@ -39,7 +36,7 @@ def command_desktop(args):
         raw_command = args.agent_command or args.agent
         command = list(raw_command) if isinstance(raw_command, (list, tuple)) else parse_agent_command(raw_command)
     else:
-        command = zoe_offline_command()
+        command = user_shell_command()
     workspace = session_path(args.workspace) if getattr(args, "workspace", None) else default_workspace()
     target = session_path(args.target) if getattr(args, "target", None) else None
     session = session_path(args.session) if target is not None else None
