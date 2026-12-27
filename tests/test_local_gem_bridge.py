@@ -401,8 +401,58 @@ def test_desktop_presets_and_agent_provider_local_gem_modes(tmp_path: Path, monk
     assert plan.get("gem_workbench_ui") is True
     assert any("gem-cascade" in str(a) for a in plan["lab_cli_args"])
 
-    from ablation.zoe_stem.ablation_gem_ui import _build_repl_command, _resolve_caustic_import
+    from ablation.zoe_stem.ablation_gem_ui import (
+        _build_repl_command,
+        _classify_event_category,
+        _resolve_caustic_import,
+        _scan_target_entries,
+    )
     ag, rcmd = _build_repl_command(mode="local-gem", model="gemma4:e4b")
-    assert ag == "shell"
-    assert rcmd is not None and "--mode" in rcmd and "local-gem" in rcmd and "gemma4:e4b" in rcmd
+    assert ag == "local-model"
+    assert rcmd is not None and "builtin_re_repl" in rcmd and "--mode" in rcmd and "local-gem" in rcmd and "gemma4:e4b" in rcmd
     assert isinstance(_resolve_caustic_import(), bool)
+
+    if FIXTURES.is_dir():
+        entries = _scan_target_entries(FIXTURES)
+        names = {e["name"] for e in entries}
+        assert {"rpc0http.o", "sessock.o", "test_archive.a"}.issubset(names)
+
+    assert _classify_event_category({"firewall_allowed": False}) == "firewall"
+    assert _classify_event_category({"regime": "C_Cascade"}) == "cascade"
+    assert _classify_event_category({"tool_emitted": "classify_sink_args"}) == "sinks"
+
+    # Guard stripped UI + clean minimal CLI prompt (`ABL∀TION:~$ `, zero banner wall, zero bloat)
+    for rel in ("ablation/zoe_stem/ablation_gem_ui.py", "ablation/zoe_stem/builtin_re_repl.py"):
+        src_txt = (repo_root / rel).read_text(encoding="utf-8")
+        assert "\u2014" not in src_txt
+        assert "Super" not in src_txt
+        assert "v3.0" not in src_txt
+        assert "WebKit2" not in src_txt
+
+    repl_proc = subprocess.run(
+        [sys.executable, "-m", "ablation.zoe_stem.builtin_re_repl", "--target", str(FIXTURES), "--session", str(tmp_path / "repl-sess")],
+        input="exit\n",
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert repl_proc.stdout == "ABL\u2200TION:~$ "
+
+
+def test_phase1_corpus_builder_zero_overlap_and_clr_clean(tmp_path: Path) -> None:
+    import sys
+    repo_root = Path(__file__).resolve().parents[1]
+    tools_dir = repo_root / "tools"
+    if not (tools_dir / "build_ablation_expert_corpus_v1.py").is_file():
+        pytest.skip("Phase 1 local LoRA corpus builder not present in this checkout")
+    if str(tools_dir) not in sys.path:
+        sys.path.insert(0, str(tools_dir))
+    from build_ablation_expert_corpus_v1 import build_corpus
+
+    manifest = build_corpus(tmp_path / "corpus_v1", seed=20261238)
+    assert manifest["total_tuples"] == 600
+    assert manifest["splits"] == {"train": 480, "cal": 60, "test": 60}
+    assert manifest["zero_overlap_verified"] is True
+    assert manifest["benchmark_fixture_overlap_count"] == 0
+    assert manifest["firewall_verified_pct"] == 100.0

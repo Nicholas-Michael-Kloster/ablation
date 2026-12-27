@@ -8,7 +8,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.parse
 import weakref
 
 import gi
@@ -43,15 +42,7 @@ from .view import GemView
 from .map_view import InvestigationMap
 from .layout import LAYOUTS
 from .rings_view import InvestigationRings
-from .launcher import AGENT_MODE_PRESETS, command_for_agent_preset, preset_key_for_command
-from .nuclide_gem_theme import (
-    NUCLIDE_GEM_CSS,
-    NUCLIDE_TERMINAL_PALETTE,
-    format_simplex_text,
-    list_ablation_gem_sessions,
-    read_gem_session_snapshot,
-)
-from .safety import agent_request, evaluate_safety, evaluate_zoe_safety_net, format_partition_meter_text, read_partition_ledger_totals, safety_colors
+from .safety import agent_request, evaluate_safety, safety_colors
 from .preferences import (
     SCHEME_LABELS, SCHEMES,
     WorkbenchPreferences, color_hex, parse_color,
@@ -490,19 +481,8 @@ class AblationWindow(Gtk.Window):
         self.preferences = WorkbenchPreferences(session.root, configure_native_fonts().to_string())
         self.accessibility_settings, self.accessibility_error = load_accessibility_settings(session.root)
         self.accessibility_palette = self.accessibility_settings["palette"]
-        self.nuclide_css_provider = None
         self.accessibility_css_provider = None
         self._syncing_accessibility_controls = False
-        self._syncing_model_preset = False
-        screen = Gdk.Screen.get_default()
-        if screen is not None:
-            self.nuclide_css_provider = Gtk.CssProvider()
-            self.nuclide_css_provider.load_from_data(NUCLIDE_GEM_CSS.encode("utf-8"))
-            Gtk.StyleContext.add_provider_for_screen(
-                screen,
-                self.nuclide_css_provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION - 1,
-            )
         ui_font = Gtk.Settings.get_default().get_property("gtk-font-name") or "Sans 10.5"
         parsed_ui_font = Pango.FontDescription.from_string(ui_font)
         self._base_ui_font_pt = (
@@ -518,7 +498,7 @@ class AblationWindow(Gtk.Window):
         header.set_custom_title(Gtk.Box())
         header.set_size_request(-1, 36)
         self.header_bar = header
-        icon_path = Path(__file__).resolve().parent / "icons" / "ablation-icon.png"
+        icon_path = Path(__file__).resolve().parent / "icons" / "ablation-gem-logo.png"
         icon_pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(icon_path))
         Gtk.Window.set_default_icon(icon_pixbuf)
         self.set_icon(icon_pixbuf)
@@ -535,64 +515,8 @@ class AblationWindow(Gtk.Window):
         self.brand_button.get_accessible().set_description("Open Settings (Alt+S), including OS Optimization and Accessibility")
         self.brand_button.connect("clicked", self.toggle_settings)
         header.pack_start(self.brand_button)
-        brand_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        brand_box.set_valign(Gtk.Align.CENTER)
-        title_lbl = Gtk.Label(label="ABL∀TION · GEM")
-        title_lbl.get_style_context().add_class("nuclide-brand-title")
-        brand_box.pack_start(title_lbl, False, False, 0)
-        nuclide_pill = Gtk.Label(label="NUCLIDE RESEARCH")
-        nuclide_pill.get_style_context().add_class("nuclide-brand-pill")
-        brand_box.pack_start(nuclide_pill, False, False, 0)
-        motto_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        for m_txt, m_cls in (
-            ("Inspect", "nuclide-motto-blue"),
-            ("·", "nuclide-motto-sep"),
-            ("Operate", "nuclide-motto-mid"),
-            ("·", "nuclide-motto-sep"),
-            ("Secure", "nuclide-motto-pink"),
-        ):
-            ml = Gtk.Label(label=m_txt)
-            ml.get_style_context().add_class(m_cls)
-            motto_box.pack_start(ml, False, False, 0)
-        brand_box.pack_start(motto_box, False, False, 4)
-        header.pack_start(brand_box)
-
-        self.record_toggle_button = Gtk.Button(label="SHA-384")
-        self.record_toggle_button.set_tooltip_text("Inspect Immutable Record (SHA-384) and Output Distribution Simplex (Alt+R)")
-        apply_atk_metadata(
-            self.record_toggle_button,
-            name="Immutable Record SHA-384",
-            description="Open the Immutable Record (SHA-384) tab in ABLATION GEM Workbench (Alt+R)",
-        )
-        self.record_toggle_button.connect("clicked", lambda _button: self.toggle_record_tab())
-        header.pack_end(self.record_toggle_button)
-
-        self.diagnostics_toggle_button = Gtk.Button(label="Diagnostics")
-        self.diagnostics_toggle_button.set_tooltip_text("Open live GEM Distributional Geometry (A_tau, Phi_4, VPIN) & Traces (Alt+D)")
-        apply_atk_metadata(
-            self.diagnostics_toggle_button,
-            name="GEM Diagnostics",
-            description="Toggle live GEM Diagnostics (A_tau, Phi_4, VPIN, Dominator CLR Firewall) tab (Alt+D)",
-        )
-        self.diagnostics_toggle_button.get_style_context().add_class("nuclide-pink-btn")
-        self.diagnostics_toggle_button.connect("clicked", lambda _button: self.toggle_diagnostics_tab())
-        header.pack_end(self.diagnostics_toggle_button)
-
-        self.header_model_combo = Gtk.ComboBoxText()
-        for p_key, p_label in AGENT_MODE_PRESETS.items():
-            self.header_model_combo.append(p_key, p_label)
-        self.header_model_combo.set_active_id(preset_key_for_command(self.command))
-        self.header_model_combo.set_tooltip_text("Select active local model or GEM Cross-Family Cascade ($0.00)")
-        apply_atk_metadata(
-            self.header_model_combo,
-            name="Active Local Model Selector",
-            description="Switch the active local model or GEM Cross-Family Cascade in ABLATION",
-        )
-        self.header_model_combo.connect("changed", self.on_header_model_changed)
-        header.pack_end(self.header_model_combo)
-
         self.set_titlebar(header)
-        self.set_title(f"ABL∀TION · GEM · Nuclide Research · {Path(session.target).name or session.target}")
+        self.set_title(f"GEM · {Path(session.target).name or session.target}")
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=10)
         self.add(outer)
         self.settings_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -615,50 +539,18 @@ class AblationWindow(Gtk.Window):
         self.debug_button.get_style_context().add_class("suggested-action")
         self.debug_button.connect("clicked", self.run_debug_check)
         self.settings_bar.pack_start(self.debug_button, False, False, 0)
-        self.measurement_button = Gtk.Button(label="Operational Metacognition")
-        self.measurement_button.get_accessible().set_name("Operational Metacognition")
+        self.measurement_button = Gtk.Button(label="Accessible Volume")
+        self.measurement_button.get_accessible().set_name("Accessible Volume")
         self.measurement_button.get_accessible().set_description("Measure next-token forecast breadth and store separate evidence")
         self.measurement_button.get_style_context().add_class("suggested-action")
         self.measurement_button.connect("clicked", lambda _button: self.current_workspace().run_accessible_volume())
         self.settings_bar.pack_start(self.measurement_button, False, False, 0)
-        self.module_builder_button = Gtk.Button(label="Build Custom Module")
-        apply_atk_metadata(
-            self.module_builder_button,
-            name="Build Custom Module",
-            description="Scaffold and register a custom reverse-engineering module (Alt+M)",
-        )
-        self.module_builder_button.get_style_context().add_class("suggested-action")
-        self.module_builder_button.connect("clicked", lambda _button: self.build_custom_module())
-        self.settings_bar.pack_start(self.module_builder_button, False, False, 0)
         self.settings_bar.reorder_child(self.accessibility_button, 0)
         self.settings_bar.reorder_child(self.safety_button, 1)
         header.pack_start(self.settings_bar)
         self.safety_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.safety_panel.set_no_show_all(True)
         self.safety_panel.pack_start(Gtk.Label(label="Read-only audit: no changes until Allow Permission", xalign=0), False, False, 0)
-        self.zoe_safety_net_status = Gtk.Label(xalign=0)
-        self.zoe_safety_net_status.set_line_wrap(True)
-        self.zoe_safety_net_status.get_accessible().set_role(Atk.Role.STATUSBAR)
-        self.safety_panel.pack_start(self.zoe_safety_net_status, False, False, 0)
-        partition_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        partition_box.pack_start(Gtk.Label(label="Zoe Partition Mode:", xalign=0), False, False, 0)
-        self.partition_mode_combo = Gtk.ComboBoxText()
-        for p_key, p_label in AGENT_MODE_PRESETS.items():
-            self.partition_mode_combo.append(p_key, p_label)
-        self.partition_mode_combo.set_active_id(preset_key_for_command(self.command))
-        apply_atk_metadata(
-            self.partition_mode_combo,
-            name="Zoe Equation Partition Mode",
-            description="Select Zoe $0 offline default or equation-partitioned slice escalation target",
-        )
-        self.partition_mode_combo.connect("changed", self.on_partition_mode_changed)
-        partition_box.pack_start(self.partition_mode_combo, False, False, 0)
-        self.partition_meter_status = Gtk.Label(xalign=0)
-        self.partition_meter_status.set_line_wrap(True)
-        self.partition_meter_status.get_accessible().set_role(Atk.Role.STATUSBAR)
-        partition_box.pack_start(self.partition_meter_status, True, True, 0)
-        self.safety_panel.pack_start(partition_box, False, False, 0)
-        self._refresh_zoe_safety_net_status()
         self.safety_summary = Gtk.Label(xalign=0)
         self.safety_summary.set_line_wrap(True)
         self.safety_summary.get_accessible().set_role(Atk.Role.STATUSBAR)
@@ -766,7 +658,7 @@ class AblationWindow(Gtk.Window):
         keyboard_help.set_line_wrap(True)
         keyboard_help.set_text(
             "Keyboard: Alt+S opens Settings, Alt+O opens the audit, Alt+A opens a11y Optimization, "
-            "Alt+M opens Build Custom Module, Ctrl++/Ctrl+-/Ctrl+0 scales text, and Escape closes these panels. "
+            "Ctrl++/Ctrl+-/Ctrl+0 scales text, and Escape closes these panels. "
             "Tab and Shift+Tab move between controls. Enter activates a control. Arrow keys navigate the Lab tree and charts. "
             "The Lab tree is the text alternative to every chart.",
         )
@@ -810,13 +702,6 @@ class AblationWindow(Gtk.Window):
         self.project_status = Gtk.Label(xalign=0)
         self.project_status.set_no_show_all(True)
         outer.pack_end(self.project_status, False, False, 0)
-        self.nuclide_footer = Gtk.Label(
-            label="Nuclide Research  ·  ABL∀TION · GEM Workbench  ·  measurement != evidence != belief update != action  ·  advisory_only=True  ·  $0.00 Local",
-            xalign=0,
-        )
-        self.nuclide_footer.get_style_context().add_class("nuclide-footer")
-        self.nuclide_footer.set_ellipsize(Pango.EllipsizeMode.END)
-        outer.pack_end(self.nuclide_footer, False, False, 0)
         self.notebook = Gtk.Notebook()
         self.notebook.set_scrollable(True)
         self.notebook.set_show_tabs(True)
@@ -840,9 +725,6 @@ class AblationWindow(Gtk.Window):
         save_item = Gtk.MenuItem(label="Save project")
         save_item.connect("activate", lambda _item: self.save_project())
         menu.append(save_item)
-        module_item = Gtk.MenuItem(label="Build Custom Module")
-        module_item.connect("activate", lambda _item: self.build_custom_module())
-        menu.append(module_item)
         preferences_item = Gtk.MenuItem(label="Preferences")
         preferences_item.connect("activate", lambda _item: self.show_preferences())
         menu.append(preferences_item)
@@ -888,15 +770,7 @@ class AblationWindow(Gtk.Window):
 
     def accessibility_features(self):
         workspace = self.current_workspace()
-        named_controls = (
-            self.brand_button,
-            self.accessibility_button,
-            self.module_builder_button,
-            self.allow_safety_button,
-            self.deny_safety_button,
-            workspace.tree,
-            workspace.terminal,
-        )
+        named_controls = (self.brand_button, self.accessibility_button, self.allow_safety_button, self.deny_safety_button, workspace.tree, workspace.terminal)
         return {
             "Descriptive control labels": all(control.get_accessible().get_name() for control in named_controls),
             "Screen reader descriptions": all(control.get_accessible().get_description() for control in named_controls),
@@ -1118,194 +992,9 @@ class AblationWindow(Gtk.Window):
             if not self.settings_bar.get_visible():
                 self.toggle_settings(None)
             self.show_accessibility()
-        elif key == "m":
-            if not self.settings_bar.get_visible():
-                self.toggle_settings(None)
-            self.build_custom_module()
-        elif key == "d":
-            self.toggle_diagnostics_tab()
-        elif key == "r":
-            self.toggle_record_tab()
         else:
             return False
         return True
-
-    def toggle_diagnostics_tab(self, open_diag=None):
-        workspace = self.current_workspace()
-        if workspace is None or not hasattr(workspace, "right_notebook"):
-            return
-        cur = workspace.right_notebook.get_current_page()
-        target_page = (1 if cur != 1 else 0) if open_diag is None else (1 if open_diag else 0)
-        workspace.right_notebook.set_current_page(target_page)
-        if target_page == 1:
-            workspace.refresh_gem_diagnostics(force=True)
-
-    def toggle_record_tab(self, open_rec=None):
-        workspace = self.current_workspace()
-        if workspace is None or not hasattr(workspace, "right_notebook"):
-            return
-        cur = workspace.right_notebook.get_current_page()
-        target_page = (2 if cur != 2 else 0) if open_rec is None else (2 if open_rec else 0)
-        workspace.right_notebook.set_current_page(target_page)
-        if target_page == 2:
-            workspace.refresh_gem_diagnostics(force=False)
-
-    def _apply_model_preset_key(self, chosen_key):
-        if self._syncing_model_preset:
-            return
-        self._syncing_model_preset = True
-        try:
-            self.command, _prompt = prepare_agent_command(command_for_agent_preset(chosen_key), self.session)
-            if hasattr(self, "header_model_combo"):
-                self.header_model_combo.set_active_id(chosen_key)
-            if hasattr(self, "partition_mode_combo"):
-                self.partition_mode_combo.set_active_id(chosen_key)
-            self._refresh_zoe_safety_net_status()
-            ws = self.current_workspace()
-            if ws is not None:
-                ws.hot_switch_repl_preset(chosen_key)
-        finally:
-            self._syncing_model_preset = False
-
-    def on_header_model_changed(self, combo):
-        chosen_key = combo.get_active_id() or "local-gem:gemma4:e4b"
-        self._apply_model_preset_key(chosen_key)
-
-    def on_partition_mode_changed(self, combo):
-        chosen_key = combo.get_active_id() or "zoe-auto"
-        self._apply_model_preset_key(chosen_key)
-
-    def _refresh_zoe_safety_net_status(self, snapshot=None):
-        net = snapshot if isinstance(snapshot, dict) else evaluate_zoe_safety_net(self.command)
-        flags = net.get("constitutional", {})
-        mode = net.get("agent_execution_mode", "zoe_local_offline")
-        risk = "own-risk BYO agent" if net.get("user_agent_own_risk") else "Zoe offline local"
-        text = (
-            f"[ZOE SAFETY NET: ACTIVE] {net.get('persona', 'Zoe (Stability & Security)')} | "
-            f"mode={mode} ({risk}) | advisory_only={flags.get('advisory_only', True)} | "
-            f"external_actions={flags.get('external_actions', 0)}"
-        )
-        self.zoe_safety_net_status.set_text(text)
-        apply_atk_metadata(self.zoe_safety_net_status, name="Zoe Safety Net", description=text)
-        if hasattr(self, "partition_meter_status"):
-            meter = net.get("partition_meter_text") or format_partition_meter_text(
-                read_partition_ledger_totals(), preset_key_for_command(self.command)
-            )
-            self.partition_meter_status.set_text(meter)
-            apply_atk_metadata(self.partition_meter_status, name="Zoe Partition Token Savings Meter", description=meter)
-
-    def build_custom_module(self, module_name=None, template="scanner", description=None, register=True):
-        if getattr(self, "module_build_running", False):
-            return
-        if module_name is None:
-            dialog = Gtk.Dialog(title="Build Custom Module", transient_for=self, modal=True)
-            dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Build Module", Gtk.ResponseType.OK)
-            area = dialog.get_content_area()
-            area.set_spacing(8)
-            area.set_border_width(12)
-            grid = Gtk.Grid(column_spacing=10, row_spacing=8)
-            area.pack_start(grid, True, True, 0)
-            name_entry = Gtk.Entry()
-            name_entry.set_text("custom_re_scanner")
-            apply_atk_metadata(name_entry, name="Module name", description="Snake-case module name")
-            template_combo = Gtk.ComboBoxText()
-            for item in ("scanner", "parser", "taint", "analyzer"):
-                template_combo.append(item, item)
-            template_combo.set_active_id("scanner")
-            apply_atk_metadata(template_combo, name="Module template", description="Choose scanner, parser, taint, or analyzer")
-            desc_entry = Gtk.Entry()
-            apply_atk_metadata(desc_entry, name="Module description", description="Optional description")
-            reg_check = Gtk.CheckButton(label="Validate and register in local modules")
-            reg_check.set_active(True)
-            grid.attach(Gtk.Label(label="Module name (snake_case):", xalign=0), 0, 0, 1, 1)
-            grid.attach(name_entry, 1, 0, 1, 1)
-            grid.attach(Gtk.Label(label="Template:", xalign=0), 0, 1, 1, 1)
-            grid.attach(template_combo, 1, 1, 1, 1)
-            grid.attach(Gtk.Label(label="Description:", xalign=0), 0, 2, 1, 1)
-            grid.attach(desc_entry, 1, 2, 1, 1)
-            grid.attach(reg_check, 0, 3, 2, 1)
-            dialog.show_all()
-            try:
-                response = dialog.run()
-                chosen_name = name_entry.get_text().strip()
-                chosen_tpl = template_combo.get_active_id() or "scanner"
-                chosen_desc = desc_entry.get_text().strip() or None
-                chosen_reg = bool(reg_check.get_active())
-            finally:
-                dialog.destroy()
-            if response != Gtk.ResponseType.OK or not chosen_name:
-                return
-            module_name = chosen_name
-            template = chosen_tpl
-            description = chosen_desc
-            register = chosen_reg
-
-        self.module_build_running = True
-        self.module_builder_button.set_sensitive(False)
-        status_msg = f"[INFO] Building custom module '{module_name}' ({template})..."
-        self.project_status.set_text(status_msg)
-        self.project_status.show()
-        apply_atk_metadata(self.project_status, name=status_msg)
-
-        def worker():
-            payload = None
-            err = None
-            try:
-                cmd = [
-                    sys.executable, "-m", "ablation.cli", "module", "create",
-                    str(module_name), "--template", str(template), "--json",
-                ]
-                if getattr(self.session, "target_kind", None) == "file" and self.session.target:
-                    cmd.extend(["--binary", str(self.session.target)])
-                if description:
-                    cmd.extend(["--description", str(description)])
-                if register:
-                    cmd.append("--register")
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-                if proc.returncode == 0:
-                    try:
-                        payload = json.loads(proc.stdout)
-                    except json.JSONDecodeError:
-                        payload = {"name": module_name, "template": template, "output": proc.stdout.strip()}
-                else:
-                    try:
-                        from ablation.module_builder import scaffold_module
-                        created = scaffold_module(
-                            name=str(module_name),
-                            template=str(template),
-                            binary_path=str(self.session.target) if getattr(self.session, "target_kind", None) == "file" else None,
-                            description=description,
-                            register=bool(register),
-                        )
-                        payload = {
-                            "name": created.get("name", module_name),
-                            "template": created.get("template", template),
-                            "path": str(created["path"]),
-                            "registered": bool(created.get("registered", register)),
-                        }
-                    except Exception:
-                        detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-                        raise RuntimeError(detail)
-            except Exception as error:
-                err = error
-            GLib.idle_add(self.finish_custom_module, payload, err)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def finish_custom_module(self, payload, error):
-        self.module_build_running = False
-        self.module_builder_button.set_sensitive(True)
-        if error is not None:
-            msg = f"[FAIL] Build Custom Module failed: {error}"
-        else:
-            path = payload.get("path", "") if isinstance(payload, dict) else ""
-            name = payload.get("name", "module") if isinstance(payload, dict) else "module"
-            suffix = f" at {path}" if path else ""
-            msg = f"[PASS] Custom module '{name}' ready{suffix}"
-        self.project_status.set_text(msg)
-        self.project_status.show()
-        apply_atk_metadata(self.project_status, name=msg)
-        return GLib.SOURCE_REMOVE
 
     def safety_palette(self):
         style = self.safety_details.get_style_context()
@@ -1331,7 +1020,6 @@ class AblationWindow(Gtk.Window):
         buffer.apply_tag(tag, buffer.get_start_iter(), buffer.get_end_iter())
 
     def present_safety_report(self, report):
-        self._refresh_zoe_safety_net_status(report.get("zoe_safety_net") if isinstance(report, dict) else None)
         colors = self.safety_palette()
         self.set_safety_summary(report["summary"], colors["pass"] if report["ready"] else colors["review"])
         self.safety_summary.get_accessible().set_name(report["summary"])
@@ -1716,7 +1404,6 @@ class InvestigationWorkspace(Gtk.Box):
         self.panes.set_position(800)
         self.pack_start(self.panes, True, True, 0)
         self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.left.get_style_context().add_class("panel-blue")
         left = self.left
         self.panes.pack1(left, True, True)
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1979,7 +1666,7 @@ class InvestigationWorkspace(Gtk.Box):
         self.terminal.get_accessible().set_description(
             "Interactive AI command line. Type commands or drop local files and folders to insert quoted paths without Enter.",
         )
-        self._apply_nuclide_terminal_style()
+        self.preferences.apply_terminal(self.terminal)
         self.terminal.set_scrollback_lines(1000)
         self.terminal.set_scroll_on_keystroke(True)
         self.terminal.set_scroll_on_output(False)
@@ -1992,379 +1679,16 @@ class InvestigationWorkspace(Gtk.Box):
             Gdk.DragAction.COPY,
         )
         self.terminal.connect("drag-data-received", self.on_terminal_drop)
-
-        self.right_notebook = Gtk.Notebook()
-        self.right_notebook.get_style_context().add_class("panel-pink")
-        self.right_notebook.set_tab_pos(Gtk.PositionType.TOP)
-        self.right_notebook.set_hexpand(True)
-        self.right_notebook.set_vexpand(True)
-
-        self.local_repl_panel = self._build_local_repl_panel()
-        self.right_notebook.append_page(self.local_repl_panel, Gtk.Label(label="Local Models & REPL"))
-
-        self._gem_diag_mtime_ns = 0
-        self._gem_diag_rows = []
-        self._gem_selected_row = None
-        self._syncing_gem_sessions = False
-        self.diagnostics_panel = self._build_gem_diagnostics_panel()
-        self.right_notebook.append_page(self.diagnostics_panel, Gtk.Label(label="Diagnostics (A_tau · Phi_4 · VPIN)"))
-
-        self.record_panel = self._build_immutable_record_panel()
-        self.right_notebook.append_page(self.record_panel, Gtk.Label(label="Immutable Record (SHA-384)"))
-
-        self.right_notebook.connect("switch-page", self._on_right_notebook_switch)
-        self.panes.pack2(self.right_notebook, True, True)
-        init_tab = os.environ.get("ZOE_ABLATION_INITIAL_TAB", "").strip().lower()
-        if init_tab in ("diagnostics", "diag", "security-os", "security_os"):
-            self.right_notebook.set_current_page(1)
-            GLib.idle_add(self.refresh_gem_diagnostics, True)
-        elif init_tab in ("record", "sha384", "ledger"):
-            self.right_notebook.set_current_page(2)
-            GLib.idle_add(self.refresh_gem_diagnostics, True)
+        self.panes.pack2(self.terminal, True, True)
         self.apply_layout()
         self.register_actions()
-
-    def _apply_nuclide_terminal_style(self):
-        self.preferences.apply_terminal(self.terminal)
-        if getattr(self.preferences, "scheme", "system") == "system":
-            fg = parse_color("#E2E8F0")
-            bg = parse_color("#0B0B0D")
-            pal = [parse_color(c) for c in NUCLIDE_TERMINAL_PALETTE]
-            self.terminal.set_colors(fg, bg, pal)
-
-    def _build_local_repl_panel(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        bar.get_style_context().add_class("nuclide-toolbar")
-        bar.set_margin_start(6)
-        bar.set_margin_end(6)
-        bar.set_margin_top(6)
-
-        analyze_btn = Gtk.Button(label="Analyze Selected")
-        analyze_btn.get_style_context().add_class("suggested-action")
-        analyze_btn.set_tooltip_text("Run standalone local model analysis on the selected file or target binary")
-        analyze_btn.connect("clicked", lambda _b: self._send_repl_target_command(cascade=False))
-        bar.pack_start(analyze_btn, False, False, 0)
-
-        cascade_btn = Gtk.Button(label="Run GEM Cascade")
-        cascade_btn.get_style_context().add_class("nuclide-pink-btn")
-        cascade_btn.set_tooltip_text("Run cross-family Scout + Witness -> Smart escalation with Dominator CLR firewall")
-        cascade_btn.connect("clicked", lambda _b: self._send_repl_target_command(cascade=True))
-        bar.pack_start(cascade_btn, False, False, 0)
-
-        roster_btn = Gtk.Button(label="37 Local Models")
-        roster_btn.set_tooltip_text("List all auto-discovered local models across Ollama, llama.cpp, and PyTorch")
-        roster_btn.connect("clicked", lambda _b: self._feed_repl_line("/models"))
-        bar.pack_start(roster_btn, False, False, 0)
-
-        self.repl_model_badge = Gtk.Label(label=f"Mode: {preset_key_for_command(self.command)} · $0.00 Local")
-        self.repl_model_badge.get_style_context().add_class("nuclide-pill-ok")
-        self.repl_model_badge.set_ellipsize(Pango.EllipsizeMode.END)
-        bar.pack_end(self.repl_model_badge, False, False, 0)
-
-        box.pack_start(bar, False, False, 0)
-        box.pack_start(self.terminal, True, True, 0)
-        return box
-
-    def _feed_repl_line(self, line):
-        if self.closed or self.agent_pid is None or self.agent_exited:
-            return
-        try:
-            self.terminal.feed_child((str(line).strip() + "\n").encode("utf-8"))
-        except Exception:
-            pass
-
-    def _selected_binary_candidate(self):
-        if self.selected_event is not None:
-            ev_path = str(self.selected_event.get("evidence") or self.selected_event.get("label") or "").strip()
-            if ev_path:
-                cand = Path(ev_path)
-                if not cand.is_absolute():
-                    cand = Path(self.session.target) / ev_path
-                if cand.is_file():
-                    return cand
-        tgt = Path(self.session.target)
-        if tgt.is_file():
-            return tgt
-        if tgt.is_dir():
-            for ext in ("*.o", "*.a", "*.elf", "*.so", "*.bin"):
-                matches = sorted(tgt.glob(ext))
-                if matches:
-                    return matches[0]
-        return tgt
-
-    def _send_repl_target_command(self, cascade=False):
-        cand = self._selected_binary_candidate()
-        self.right_notebook.set_current_page(0)
-        if cascade:
-            self._feed_repl_line(f"/cascade {cand}")
-        else:
-            self._feed_repl_line(f"/local-gem {cand}")
-
-    def hot_switch_repl_preset(self, preset_key):
-        if hasattr(self, "repl_model_badge"):
-            self.repl_model_badge.set_text(f"Mode: {preset_key} · $0.00 Local")
-        if preset_key == "gem-cascade":
-            self._feed_repl_line("/model cascade")
-        elif preset_key.startswith("local-gem:"):
-            self._feed_repl_line(f"/model {preset_key.split(':', 1)[1]}")
-        elif preset_key == "zoe-auto":
-            self._feed_repl_line("/model auto")
-
-    def _make_kpi_card(self, title_txt, accent_class):
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        card.get_style_context().add_class("nuclide-kpi-card")
-        card.get_style_context().add_class(accent_class)
-        lbl = Gtk.Label(label=title_txt, xalign=0)
-        lbl.get_style_context().add_class("nuclide-kpi-label")
-        val = Gtk.Label(label="-", xalign=0)
-        val.get_style_context().add_class("nuclide-kpi-value")
-        val.set_ellipsize(Pango.EllipsizeMode.END)
-        sub = Gtk.Label(label="", xalign=0)
-        sub.get_style_context().add_class("nuclide-kpi-sub")
-        sub.set_ellipsize(Pango.EllipsizeMode.END)
-        card.pack_start(lbl, False, False, 0)
-        card.pack_start(val, False, False, 0)
-        card.pack_start(sub, False, False, 0)
-        return card, val, sub
-
-    def _build_gem_diagnostics_panel(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=8)
-
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        bar.get_style_context().add_class("nuclide-toolbar")
-        bar.pack_start(Gtk.Label(label="GEM Session:", xalign=0), False, False, 0)
-        self.gem_session_combo = Gtk.ComboBoxText()
-        self.gem_session_combo.set_hexpand(True)
-        self.gem_session_combo.connect("changed", self._on_gem_session_changed)
-        bar.pack_start(self.gem_session_combo, True, True, 0)
-
-        self.gem_chain_pill = Gtk.Label(label="SHA-384 PENDING")
-        self.gem_chain_pill.get_style_context().add_class("nuclide-pill-ok")
-        bar.pack_start(self.gem_chain_pill, False, False, 0)
-
-        refresh_btn = Gtk.Button(label="Refresh")
-        refresh_btn.connect("clicked", lambda _b: self.refresh_gem_diagnostics(force=True))
-        bar.pack_end(refresh_btn, False, False, 0)
-        box.pack_start(bar, False, False, 0)
-
-        kpi_grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, homogeneous=True)
-        c1, self.kpi_model_val, self.kpi_model_sub = self._make_kpi_card("ACTIVE MODEL / TURNS", "nuclide-kpi-blue")
-        c2, self.kpi_atau_val, self.kpi_atau_sub = self._make_kpi_card("ACCESSIBLE VOLUME A_tau", "nuclide-kpi-pink")
-        c3, self.kpi_phi4_val, self.kpi_phi4_sub = self._make_kpi_card("QUARTIC SHARPNESS Phi_4", "nuclide-kpi-blue")
-        c4, self.kpi_fw_val, self.kpi_fw_sub = self._make_kpi_card("VPIN & CLR FIREWALL", "nuclide-kpi-pink")
-        for c in (c1, c2, c3, c4):
-            kpi_grid.pack_start(c, True, True, 0)
-        box.pack_start(kpi_grid, False, False, 0)
-
-        # Seq, Regime, Model, Task, Tool, Firewall, A_tau, Phi_4, Wall, RowIdx
-        self.diag_store = Gtk.ListStore(int, str, str, str, str, str, str, str, str, int)
-        self.diag_tree = Gtk.TreeView(model=self.diag_store)
-        self.diag_tree.set_headers_visible(True)
-        self.diag_tree.get_accessible().set_name("GEM Diagnostic Traces")
-        for col_idx, (col_title, expand) in enumerate((
-            ("#", False),
-            ("Regime", False),
-            ("Model", True),
-            ("Task / Target", True),
-            ("Tool", False),
-            ("Firewall", False),
-            ("A_tau", False),
-            ("Phi_4", False),
-            ("Wall", False),
-        )):
-            renderer = Gtk.CellRendererText()
-            if expand:
-                renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
-            col = Gtk.TreeViewColumn(col_title, renderer, text=col_idx)
-            col.set_resizable(True)
-            col.set_expand(expand)
-            self.diag_tree.append_column(col)
-        self.diag_tree.get_selection().connect("changed", self._on_diag_row_selected)
-        self.diag_tree.connect("row-activated", lambda *_a: self.right_notebook.set_current_page(2))
-
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_shadow_type(Gtk.ShadowType.IN)
-        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_hexpand(True)
-        scroller.set_vexpand(True)
-        scroller.add(self.diag_tree)
-        box.pack_start(scroller, True, True, 0)
-
-        self.diag_summary_label = Gtk.Label(
-            label="Select any trace row to inspect its Output Distribution Simplex and Immutable Record (SHA-384).",
-            xalign=0,
-        )
-        self.diag_summary_label.set_ellipsize(Pango.EllipsizeMode.END)
-        self.diag_summary_label.get_style_context().add_class("nuclide-kpi-sub")
-        box.pack_start(self.diag_summary_label, False, False, 0)
-
-        self._populate_gem_session_combo()
-        return box
-
-    def _build_immutable_record_panel(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=8)
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        bar.get_style_context().add_class("nuclide-toolbar")
-        self.record_header_label = Gtk.Label(label="Immutable Record (SHA-384) · No trace selected yet", xalign=0)
-        self.record_header_label.set_ellipsize(Pango.EllipsizeMode.END)
-        bar.pack_start(self.record_header_label, True, True, 0)
-
-        copy_btn = Gtk.Button(label="Copy JSON")
-        copy_btn.connect("clicked", self._copy_selected_record_json)
-        bar.pack_end(copy_btn, False, False, 0)
-
-        open_gem_btn = Gtk.Button(label="Open Full GEM Workbench")
-        open_gem_btn.get_style_context().add_class("suggested-action")
-        open_gem_btn.connect("clicked", self._launch_full_gem_workbench)
-        bar.pack_end(open_gem_btn, False, False, 0)
-        box.pack_start(bar, False, False, 0)
-
-        simplex_scroller = Gtk.ScrolledWindow()
-        simplex_scroller.set_size_request(-1, 180)
-        simplex_scroller.set_shadow_type(Gtk.ShadowType.IN)
-        self.record_simplex_view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
-        self.record_simplex_view.set_monospace(True)
-        self.record_simplex_view.get_buffer().set_text(
-            "Select a trace row in Diagnostics (Alt+D) to view its Output Distribution Simplex and Dominator CLR audit."
-        )
-        simplex_scroller.add(self.record_simplex_view)
-        box.pack_start(simplex_scroller, False, False, 0)
-
-        json_scroller = Gtk.ScrolledWindow()
-        json_scroller.set_shadow_type(Gtk.ShadowType.IN)
-        json_scroller.set_hexpand(True)
-        json_scroller.set_vexpand(True)
-        self.record_json_view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
-        self.record_json_view.set_monospace(True)
-        self.record_json_view.get_accessible().set_name("Immutable Record SHA-384 JSON")
-        json_scroller.add(self.record_json_view)
-        box.pack_start(json_scroller, True, True, 0)
-        return box
-
-    def _populate_gem_session_combo(self):
-        if getattr(self, "_syncing_gem_sessions", False):
-            return
-        self._syncing_gem_sessions = True
-        try:
-            sessions = list_ablation_gem_sessions(limit=24)
-            active = self.gem_session_combo.get_active_id() if hasattr(self, "gem_session_combo") else None
-            self.gem_session_combo.remove_all()
-            if not sessions:
-                self.gem_session_combo.append("", "(No GEM sessions recorded yet)")
-                self.gem_session_combo.set_active(0)
-                return
-            ids = []
-            for s in sessions:
-                tag = f"[ABLATION] {s['name']}" if s["is_ablation"] else s["name"]
-                self.gem_session_combo.append(s["path"], tag)
-                ids.append(s["path"])
-            if active and active in ids:
-                self.gem_session_combo.set_active_id(active)
-            else:
-                self.gem_session_combo.set_active(0)
-        finally:
-            self._syncing_gem_sessions = False
-
-    def _on_gem_session_changed(self, _combo):
-        if getattr(self, "_syncing_gem_sessions", False):
-            return
-        self.refresh_gem_diagnostics(force=True, reload_list=False)
-
-    def _on_right_notebook_switch(self, _notebook, _page, page_num):
-        if page_num in (1, 2):
-            self.refresh_gem_diagnostics(force=False)
-
-    def refresh_gem_diagnostics(self, force=False, reload_list=True):
-        if self.closed or not hasattr(self, "gem_session_combo"):
-            return False
-        if force and reload_list:
-            self._populate_gem_session_combo()
-        session_path = self.gem_session_combo.get_active_id()
-        if not session_path:
-            return False
-        snap = read_gem_session_snapshot(session_path, max_rows=200)
-        if not force and snap["mtime_ns"] == self._gem_diag_mtime_ns and self._gem_diag_rows:
-            return False
-        self._gem_diag_mtime_ns = snap["mtime_ns"]
-        self._gem_diag_rows = snap["rows"]
-
-        self.kpi_model_val.set_text(str(snap["active_model"])[:28])
-        self.kpi_model_sub.set_text(f"{snap['total_events']} WAL events · {snap['probe_count']} probes")
-        self.kpi_atau_val.set_text(f"{snap['mean_a_tau']:.2f}")
-        self.kpi_atau_sub.set_text("Mean superlevel support (tau=0.12)")
-        self.kpi_phi4_val.set_text(f"{snap['mean_phi4']:.3f}")
-        self.kpi_phi4_sub.set_text("Mean quartic sharpness ||p||_4")
-        self.kpi_fw_val.set_text(f"VPIN {snap['max_vpin']:.2f} | BLK {snap['firewall_blocked']}")
-        self.kpi_fw_sub.set_text(f"CLR allowed={snap['firewall_allowed']} · executed=False")
-
-        if snap["chain_ok"]:
-            self.gem_chain_pill.set_text(f"SHA-384 VERIFIED ({snap['total_events']})")
-        else:
-            self.gem_chain_pill.set_text("SHA-384 EMPTY")
-
-        self.diag_store.clear()
-        for idx, row in enumerate(self._gem_diag_rows):
-            self.diag_store.append([
-                int(row["seq"]),
-                str(row["regime"]),
-                str(row["model"]),
-                str(row["task_id"]),
-                str(row["tool"]),
-                str(row["firewall"]),
-                str(row["a_tau"]) if row["a_tau"] else "-",
-                f"{row['phi4']:.3f}" if row["phi4"] else "-",
-                f"{row['wall_s']:.1f}s" if row["wall_s"] else "-",
-                idx,
-            ])
-        if self._gem_diag_rows:
-            self._show_diag_record(self._gem_diag_rows[0])
-        return False
-
-    def _on_diag_row_selected(self, selection):
-        model, tree_iter = selection.get_selected()
-        if tree_iter is None:
-            return
-        idx = int(model[tree_iter][9])
-        if 0 <= idx < len(self._gem_diag_rows):
-            self._show_diag_record(self._gem_diag_rows[idx])
-
-    def _show_diag_record(self, row):
-        self._gem_selected_row = row
-        sha_short = (row.get("event_sha384") or "unsigned")[:16]
-        self.diag_summary_label.set_text(
-            f"#{row['seq']} {row['model']} | {row['task_id']} | tool={row['tool']} fw={row['firewall']} | "
-            f"A_tau={row['a_tau']} Phi_4={row['phi4']:.3f} | sha384={sha_short}..."
-        )
-        if hasattr(self, "record_header_label"):
-            self.record_header_label.set_text(
-                f"Immutable Record #{row['seq']} · {row['model']} · {row['task_id']} · sha384={sha_short}..."
-            )
-            self.record_simplex_view.get_buffer().set_text(format_simplex_text(row))
-            self.record_json_view.get_buffer().set_text(
-                json.dumps(row.get("raw") or row, indent=2, sort_keys=True)
-            )
-
-    def _copy_selected_record_json(self, _btn=None):
-        if not self._gem_selected_row:
-            return
-        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-        cb.set_text(json.dumps(self._gem_selected_row.get("raw") or self._gem_selected_row, indent=2, sort_keys=True), -1)
-
-    def _launch_full_gem_workbench(self, _btn=None):
-        gem_bin = shutil.which("gem-dashboard") or "/home/cowboy/bin/gem-dashboard"
-        if Path(gem_bin).exists():
-            try:
-                subprocess.Popen([gem_bin], start_new_session=True)
-            except Exception:
-                pass
 
     def run_accessible_volume(self, _button=None):
         if getattr(self, "measurement_running", False):
             return
         self.measurement_running = True
         self.measurement_button.set_sensitive(False)
-        self.counts.set_text("Operational Metacognition: running the local model")
+        self.counts.set_text("Accessible volume: running the local model")
         future = self.executor.submit(self.measure_accessible_volume)
         future.add_done_callback(lambda completed: GLib.idle_add(self.finish_accessible_volume, completed))
 
@@ -2385,7 +1709,7 @@ class InvestigationWorkspace(Gtk.Box):
         if not self.details_toggle.get_active():
             self.details_toggle.set_active(True)
         threshold = report["decision_threshold"]
-        message = f"Operational Metacognition: {report['counts'][threshold]} above {threshold}"
+        message = f"Accessible volume: {report['counts'][threshold]} above {threshold}"
         guidance = report.get("guidance", {})
         if guidance.get("trend") not in (None, "unmeasured"):
             message += f" · {guidance['suggestion']}"
@@ -2398,22 +1722,22 @@ class InvestigationWorkspace(Gtk.Box):
             if full_width <= 1:
                 return
             self.full_action_width = full_width
-        hysteresis = 24
+        width = int(allocation.width)
         if self.actions_compact:
-            desired_compact = allocation.width < (self.full_action_width + hysteresis)
+            want_compact = width < (self.full_action_width + 24)
         else:
-            desired_compact = allocation.width < self.full_action_width
-        if desired_compact == self.actions_compact:
-            return
-        self.actions_compact = desired_compact
+            want_compact = width < self.full_action_width
+        if want_compact != self.actions_compact:
+            self.actions_compact = want_compact
+            GLib.idle_add(self._apply_action_label_visibility, want_compact)
 
-        def _apply_compact():
-            if not getattr(self, "closed", False):
-                for label in self.action_labels:
-                    label.set_visible(not self.actions_compact)
+    def _apply_action_label_visibility(self, compact):
+        if getattr(self, "closed", False):
             return False
-
-        GLib.idle_add(_apply_compact)
+        for label in self.action_labels:
+            if label.get_visible() == compact:
+                label.set_visible(not compact)
+        return False
 
     def update_row_colors(self, *_args):
         style = self.tree.get_style_context()
@@ -2423,16 +1747,16 @@ class InvestigationWorkspace(Gtk.Box):
             base = style.get_background_color(Gtk.StateFlags.NORMAL)
         if not found_text:
             text = style.get_color(Gtk.StateFlags.NORMAL)
-        new_row = Gdk.RGBA(
+        new_rgba = Gdk.RGBA(
             red=base.red * 0.945 + text.red * 0.055,
             green=base.green * 0.945 + text.green * 0.055,
             blue=base.blue * 0.945 + text.blue * 0.055,
             alpha=1,
         )
-        prev = getattr(self, "alternate_row", None)
-        if prev is not None and prev.to_string() == new_row.to_string():
+        old_rgba = getattr(self, "alternate_row", None)
+        if old_rgba is not None and old_rgba.to_string() == new_rgba.to_string():
             return
-        self.alternate_row = new_row
+        self.alternate_row = new_rgba
         self.tree.queue_draw()
 
     def render_row_background(self, _column, renderer, model, tree_iter, kind=None):
@@ -2789,8 +2113,6 @@ class InvestigationWorkspace(Gtk.Box):
                 self.reload()
         except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
             self.show_error(error)
-        if hasattr(self, "right_notebook") and self.right_notebook.get_current_page() in (1, 2):
-            self.refresh_gem_diagnostics(force=False)
         return GLib.SOURCE_CONTINUE
 
     def on_select(self, selection):
@@ -3077,12 +2399,11 @@ class InvestigationWorkspace(Gtk.Box):
                 extent = 800 if horizontal else 450
             position = round(extent * ratio)
         self.panes.remove(self.left)
-        right_pane = getattr(self, "right_notebook", self.terminal)
-        self.panes.remove(right_pane)
+        self.panes.remove(self.terminal)
         self.panes.set_orientation(
             Gtk.Orientation.HORIZONTAL if horizontal else Gtk.Orientation.VERTICAL
         )
-        first, second = (self.left, right_pane) if layout in {"lab-left", "lab-top"} else (right_pane, self.left)
+        first, second = (self.left, self.terminal) if layout in {"lab-left", "lab-top"} else (self.terminal, self.left)
         self.panes.pack1(first, True, True)
         self.panes.pack2(second, True, True)
         self.panes.set_position(position)
@@ -3090,7 +2411,7 @@ class InvestigationWorkspace(Gtk.Box):
         self.panes.show_all()
 
     def apply_preferences(self):
-        self._apply_nuclide_terminal_style()
+        self.preferences.apply_terminal(self.terminal)
         self.apply_layout()
         self.show_all()
 
@@ -3254,12 +2575,12 @@ class WelcomeApplication(Gtk.Application):
         window.set_position(Gtk.WindowPosition.CENTER)
         window.connect("destroy", lambda _window: self.quit())
         icon_root = Path(__file__).resolve().parent / "icons"
-        window.set_icon_from_file(str(icon_root / "ablation-icon.png"))
+        window.set_icon_from_file(str(icon_root / "ablation-gem-logo.png"))
         header = Gtk.HeaderBar(show_close_button=True)
         header.set_title("GEM Lab")
         window.set_titlebar(header)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, border_width=32)
-        content.pack_start(Gtk.Image.new_from_file(str(icon_root / "ablation-icon.png")), False, False, 8)
+        content.pack_start(Gtk.Image.new_from_file(str(icon_root / "ablation-gem-logo.png")), False, False, 8)
         title = Gtk.Label()
         title.set_markup("<span size='xx-large' weight='bold'>Start an investigation</span>")
         content.pack_start(title, False, False, 0)
@@ -3276,21 +2597,12 @@ class WelcomeApplication(Gtk.Application):
         directory.connect("clicked", lambda _button: self.choose_target(window, True))
         actions.pack_start(directory, True, True, 0)
         content.pack_start(actions, False, False, 0)
-        unified_zoe = Gtk.Button(label="Launch ABL∀TION + Zoe Security OS")
-        unified_zoe.get_accessible().set_name("Launch ABLATION + Zoe Security OS")
-        unified_zoe.get_style_context().add_class("suggested-action")
-        unified_zoe.connect("clicked", lambda _button: self._launch_unified_workspace())
-        content.pack_start(unified_zoe, False, False, 0)
         quit_button = Gtk.Button(label="Quit")
         quit_button.get_accessible().set_name("Quit")
         quit_button.connect("clicked", lambda _button: self.quit())
         content.pack_start(quit_button, False, False, 0)
         window.add(content)
         window.show_all()
-
-    def _launch_unified_workspace(self):
-        self.selected_target = Path.cwd().resolve()
-        self.quit()
 
     def choose_target(self, parent, directory):
         dialog = Gtk.FileChooserDialog(

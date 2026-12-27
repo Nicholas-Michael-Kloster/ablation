@@ -727,6 +727,16 @@ def extract_standalone_binary_slice(
             target_fn = fn_name
             if not target_fn:
                 fns = sorted(roc.function_names())
+                best_slice = None
+                best_count = -1
+                for cand_fn in fns[:24]:
+                    sl_c = extract_relo_sink_slice(p, cand_fn)
+                    n_sinks = len(sl_c.get("sink_classifications") or [])
+                    if n_sinks > best_count:
+                        best_count = n_sinks
+                        best_slice = sl_c
+                if best_slice is not None:
+                    return best_slice, "classify_sink_args"
                 target_fn = fns[0] if fns else ""
             if target_fn:
                 return extract_relo_sink_slice(p, target_fn), "classify_sink_args"
