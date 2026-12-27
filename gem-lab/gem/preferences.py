@@ -30,8 +30,13 @@ CONTRAST_PALETTE = (
     "#000000", "#ff5555", "#50fa7b", "#f1fa8c", "#8be9fd", "#ff79c6", "#8be9fd", "#f8f8f2",
     "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff",
 )
+NUCLIDE_PALETTE = (
+    "#0B0B0D", "#EF4444", "#22C55E", "#F59E0B", "#3B82F6", "#EC4899", "#38BDF8", "#E2E8F0",
+    "#475569", "#F87171", "#4ADE80", "#FBBF24", "#60A5FA", "#F472B6", "#7DD3FC", "#F8FAFC",
+)
 SCHEMES = {
     "system": None,
+    "nuclide-obsidian": {"foreground": "#E2E8F0", "background": "#0B0B0D", "palette": NUCLIDE_PALETTE},
     "tango": {"foreground": "#d3d7cf", "background": "#2e3436", "palette": TANGO_PALETTE},
     "linux": {"foreground": "#aaaaaa", "background": "#000000", "palette": LINUX_PALETTE},
     "xterm": {"foreground": "#e5e5e5", "background": "#000000", "palette": XTERM_PALETTE},
@@ -41,7 +46,7 @@ SCHEMES = {
     "custom": None,
 }
 SCHEME_LABELS = {
-    "system": "Ubuntu / system", "tango": "Tango", "linux": "Linux console",
+    "system": "Ubuntu / system", "nuclide-obsidian": "Nuclide Obsidian", "tango": "Tango", "linux": "Linux console",
     "xterm": "XTerm", "solarized-dark": "Solarized dark",
     "solarized-light": "Solarized light", "high-contrast": "High contrast",
     "custom": "Custom",

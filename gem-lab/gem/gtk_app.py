@@ -18,16 +18,6 @@ gi.require_version("Vte", "2.91")
 gi.require_version("Atk", "1.0")
 from gi.repository import Atk, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, Vte
 
-WebKit2 = None
-for _wk_ver in ("4.1", "4.0"):
-    try:
-        gi.require_version("WebKit2", _wk_ver)
-        from gi.repository import WebKit2 as _WebKit2  # type: ignore
-        WebKit2 = _WebKit2
-        break
-    except Exception:
-        continue
-
 import metrix
 from metrix.drop import dropped_payload
 from .accessibility import (
@@ -54,6 +44,13 @@ from .map_view import InvestigationMap
 from .layout import LAYOUTS
 from .rings_view import InvestigationRings
 from .launcher import AGENT_MODE_PRESETS, command_for_agent_preset, preset_key_for_command
+from .nuclide_gem_theme import (
+    NUCLIDE_GEM_CSS,
+    NUCLIDE_TERMINAL_PALETTE,
+    format_simplex_text,
+    list_ablation_gem_sessions,
+    read_gem_session_snapshot,
+)
 from .safety import agent_request, evaluate_safety, evaluate_zoe_safety_net, format_partition_meter_text, read_partition_ledger_totals, safety_colors
 from .preferences import (
     SCHEME_LABELS, SCHEMES,
@@ -109,7 +106,11 @@ ORIGINAL_COLOR_ICONS = {"p-icon--success", "p-icon--open-terminal-inverse", "p-i
 
 
 def themed_pixbuf(icon_name, widget, size=16, state=Gtk.StateFlags.NORMAL, cache=None):
-    foreground = widget.get_style_context().get_color(state)
+    ctx = widget.get_style_context()
+    ctx.save()
+    ctx.set_state(state)
+    foreground = ctx.get_color(ctx.get_state())
+    ctx.restore()
     key = (icon_name, size, state, foreground.to_string())
     if cache is not None and key in cache:
         return cache[key]
@@ -489,8 +490,19 @@ class AblationWindow(Gtk.Window):
         self.preferences = WorkbenchPreferences(session.root, configure_native_fonts().to_string())
         self.accessibility_settings, self.accessibility_error = load_accessibility_settings(session.root)
         self.accessibility_palette = self.accessibility_settings["palette"]
+        self.nuclide_css_provider = None
         self.accessibility_css_provider = None
         self._syncing_accessibility_controls = False
+        self._syncing_model_preset = False
+        screen = Gdk.Screen.get_default()
+        if screen is not None:
+            self.nuclide_css_provider = Gtk.CssProvider()
+            self.nuclide_css_provider.load_from_data(NUCLIDE_GEM_CSS.encode("utf-8"))
+            Gtk.StyleContext.add_provider_for_screen(
+                screen,
+                self.nuclide_css_provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION - 1,
+            )
         ui_font = Gtk.Settings.get_default().get_property("gtk-font-name") or "Sans 10.5"
         parsed_ui_font = Pango.FontDescription.from_string(ui_font)
         self._base_ui_font_pt = (
@@ -523,29 +535,64 @@ class AblationWindow(Gtk.Window):
         self.brand_button.get_accessible().set_description("Open Settings (Alt+S), including OS Optimization and Accessibility")
         self.brand_button.connect("clicked", self.toggle_settings)
         header.pack_start(self.brand_button)
-        self.security_os_toggle_button = Gtk.Button(label="Security OS")
-        self.security_os_toggle_button.set_tooltip_text(
-            "Open the Side-by-Side Security OS plane (GEM OS · Cerotto · Kevlar · BYO-AI) (Alt+G)"
-        )
+        brand_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        brand_box.set_valign(Gtk.Align.CENTER)
+        title_lbl = Gtk.Label(label="ABL∀TION · GEM")
+        title_lbl.get_style_context().add_class("nuclide-brand-title")
+        brand_box.pack_start(title_lbl, False, False, 0)
+        nuclide_pill = Gtk.Label(label="NUCLIDE RESEARCH")
+        nuclide_pill.get_style_context().add_class("nuclide-brand-pill")
+        brand_box.pack_start(nuclide_pill, False, False, 0)
+        motto_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        for m_txt, m_cls in (
+            ("Inspect", "nuclide-motto-blue"),
+            ("·", "nuclide-motto-sep"),
+            ("Operate", "nuclide-motto-mid"),
+            ("·", "nuclide-motto-sep"),
+            ("Secure", "nuclide-motto-pink"),
+        ):
+            ml = Gtk.Label(label=m_txt)
+            ml.get_style_context().add_class(m_cls)
+            motto_box.pack_start(ml, False, False, 0)
+        brand_box.pack_start(motto_box, False, False, 4)
+        header.pack_start(brand_box)
+
+        self.record_toggle_button = Gtk.Button(label="SHA-384")
+        self.record_toggle_button.set_tooltip_text("Inspect Immutable Record (SHA-384) and Output Distribution Simplex (Alt+R)")
         apply_atk_metadata(
-            self.security_os_toggle_button,
-            name="Security OS Control Plane",
-            description="Open the Security OS tab for GEM OS side-by-side VM, Cerotto forensics, and Kevlar CDR/DLP firewall (Alt+G)",
+            self.record_toggle_button,
+            name="Immutable Record SHA-384",
+            description="Open the Immutable Record (SHA-384) tab in ABLATION GEM Workbench (Alt+R)",
         )
-        self.security_os_toggle_button.connect("clicked", lambda _button: self.toggle_security_os_tab())
-        header.pack_end(self.security_os_toggle_button)
-        self.zoe_app_toggle_button = Gtk.Button(label="Zoe App")
-        self.zoe_app_toggle_button.set_tooltip_text("Switch between Zoe RE Terminal and Embedded Zoe Unified App (Alt+Z)")
+        self.record_toggle_button.connect("clicked", lambda _button: self.toggle_record_tab())
+        header.pack_end(self.record_toggle_button)
+
+        self.diagnostics_toggle_button = Gtk.Button(label="Diagnostics")
+        self.diagnostics_toggle_button.set_tooltip_text("Open live GEM Distributional Geometry (A_tau, Phi_4, VPIN) & Traces (Alt+D)")
         apply_atk_metadata(
-            self.zoe_app_toggle_button,
-            name="Zoe Unified App",
-            description="Toggle embedded Zoe Unified Application (Voice, Camera, 17 Equations, Brain X-Ray) inside ABLATION + GEM (Alt+Z)",
+            self.diagnostics_toggle_button,
+            name="GEM Diagnostics",
+            description="Toggle live GEM Diagnostics (A_tau, Phi_4, VPIN, Dominator CLR Firewall) tab (Alt+D)",
         )
-        self.zoe_app_toggle_button.get_style_context().add_class("suggested-action")
-        self.zoe_app_toggle_button.connect("clicked", lambda _button: self.toggle_zoe_app_tab())
-        header.pack_end(self.zoe_app_toggle_button)
+        self.diagnostics_toggle_button.get_style_context().add_class("nuclide-pink-btn")
+        self.diagnostics_toggle_button.connect("clicked", lambda _button: self.toggle_diagnostics_tab())
+        header.pack_end(self.diagnostics_toggle_button)
+
+        self.header_model_combo = Gtk.ComboBoxText()
+        for p_key, p_label in AGENT_MODE_PRESETS.items():
+            self.header_model_combo.append(p_key, p_label)
+        self.header_model_combo.set_active_id(preset_key_for_command(self.command))
+        self.header_model_combo.set_tooltip_text("Select active local model or GEM Cross-Family Cascade ($0.00)")
+        apply_atk_metadata(
+            self.header_model_combo,
+            name="Active Local Model Selector",
+            description="Switch the active local model or GEM Cross-Family Cascade in ABLATION",
+        )
+        self.header_model_combo.connect("changed", self.on_header_model_changed)
+        header.pack_end(self.header_model_combo)
+
         self.set_titlebar(header)
-        self.set_title(f"ABL∀TION + GEM · Zoe Security OS · {Path(session.target).name or session.target}")
+        self.set_title(f"ABL∀TION · GEM · Nuclide Research · {Path(session.target).name or session.target}")
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=10)
         self.add(outer)
         self.settings_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -763,6 +810,13 @@ class AblationWindow(Gtk.Window):
         self.project_status = Gtk.Label(xalign=0)
         self.project_status.set_no_show_all(True)
         outer.pack_end(self.project_status, False, False, 0)
+        self.nuclide_footer = Gtk.Label(
+            label="Nuclide Research  ·  ABL∀TION · GEM Workbench  ·  measurement != evidence != belief update != action  ·  advisory_only=True  ·  $0.00 Local",
+            xalign=0,
+        )
+        self.nuclide_footer.get_style_context().add_class("nuclide-footer")
+        self.nuclide_footer.set_ellipsize(Pango.EllipsizeMode.END)
+        outer.pack_end(self.nuclide_footer, False, False, 0)
         self.notebook = Gtk.Notebook()
         self.notebook.set_scrollable(True)
         self.notebook.set_show_tabs(True)
@@ -1068,38 +1122,58 @@ class AblationWindow(Gtk.Window):
             if not self.settings_bar.get_visible():
                 self.toggle_settings(None)
             self.build_custom_module()
-        elif key == "z":
-            self.toggle_zoe_app_tab()
-        elif key == "g":
-            self.toggle_security_os_tab()
+        elif key == "d":
+            self.toggle_diagnostics_tab()
+        elif key == "r":
+            self.toggle_record_tab()
         else:
             return False
         return True
 
-    def toggle_zoe_app_tab(self, open_zoe=None):
+    def toggle_diagnostics_tab(self, open_diag=None):
         workspace = self.current_workspace()
         if workspace is None or not hasattr(workspace, "right_notebook"):
             return
         cur = workspace.right_notebook.get_current_page()
-        target_page = (1 if cur != 1 else 0) if open_zoe is None else (1 if open_zoe else 0)
+        target_page = (1 if cur != 1 else 0) if open_diag is None else (1 if open_diag else 0)
         workspace.right_notebook.set_current_page(target_page)
         if target_page == 1:
-            workspace.ensure_zoe_app_loaded()
+            workspace.refresh_gem_diagnostics(force=True)
 
-    def toggle_security_os_tab(self, open_sec_os=None):
+    def toggle_record_tab(self, open_rec=None):
         workspace = self.current_workspace()
         if workspace is None or not hasattr(workspace, "right_notebook"):
             return
         cur = workspace.right_notebook.get_current_page()
-        target_page = (2 if cur != 2 else 0) if open_sec_os is None else (2 if open_sec_os else 0)
+        target_page = (2 if cur != 2 else 0) if open_rec is None else (2 if open_rec else 0)
         workspace.right_notebook.set_current_page(target_page)
         if target_page == 2:
-            workspace.refresh_security_os_status()
+            workspace.refresh_gem_diagnostics(force=False)
+
+    def _apply_model_preset_key(self, chosen_key):
+        if self._syncing_model_preset:
+            return
+        self._syncing_model_preset = True
+        try:
+            self.command, _prompt = prepare_agent_command(command_for_agent_preset(chosen_key), self.session)
+            if hasattr(self, "header_model_combo"):
+                self.header_model_combo.set_active_id(chosen_key)
+            if hasattr(self, "partition_mode_combo"):
+                self.partition_mode_combo.set_active_id(chosen_key)
+            self._refresh_zoe_safety_net_status()
+            ws = self.current_workspace()
+            if ws is not None:
+                ws.hot_switch_repl_preset(chosen_key)
+        finally:
+            self._syncing_model_preset = False
+
+    def on_header_model_changed(self, combo):
+        chosen_key = combo.get_active_id() or "local-gem:gemma4:e4b"
+        self._apply_model_preset_key(chosen_key)
 
     def on_partition_mode_changed(self, combo):
         chosen_key = combo.get_active_id() or "zoe-auto"
-        self.command, _prompt = prepare_agent_command(command_for_agent_preset(chosen_key), self.session)
-        self._refresh_zoe_safety_net_status()
+        self._apply_model_preset_key(chosen_key)
 
     def _refresh_zoe_safety_net_status(self, snapshot=None):
         net = snapshot if isinstance(snapshot, dict) else evaluate_zoe_safety_net(self.command)
@@ -1642,6 +1716,7 @@ class InvestigationWorkspace(Gtk.Box):
         self.panes.set_position(800)
         self.pack_start(self.panes, True, True, 0)
         self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.left.get_style_context().add_class("panel-blue")
         left = self.left
         self.panes.pack1(left, True, True)
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1904,7 +1979,7 @@ class InvestigationWorkspace(Gtk.Box):
         self.terminal.get_accessible().set_description(
             "Interactive AI command line. Type commands or drop local files and folders to insert quoted paths without Enter.",
         )
-        self.preferences.apply_terminal(self.terminal)
+        self._apply_nuclide_terminal_style()
         self.terminal.set_scrollback_lines(1000)
         self.terminal.set_scroll_on_keystroke(True)
         self.terminal.set_scroll_on_output(False)
@@ -1917,397 +1992,372 @@ class InvestigationWorkspace(Gtk.Box):
             Gdk.DragAction.COPY,
         )
         self.terminal.connect("drag-data-received", self.on_terminal_drop)
+
         self.right_notebook = Gtk.Notebook()
+        self.right_notebook.get_style_context().add_class("panel-pink")
         self.right_notebook.set_tab_pos(Gtk.PositionType.TOP)
         self.right_notebook.set_hexpand(True)
         self.right_notebook.set_vexpand(True)
-        term_label = Gtk.Label(label="Zoe RE Terminal (91% Partition)")
-        self.right_notebook.append_page(self.terminal, term_label)
 
-        self.zoe_app_port = int(os.environ.get("ZOE_APP_PORT", "8770") or "8770")
-        self.zoe_app_loaded = False
-        self.zoe_webview = None
-        self.zoe_app_panel = self._build_zoe_app_panel()
-        app_label = Gtk.Label(label="Zoe App (Voice · Camera · 17-Eq)")
-        self.right_notebook.append_page(self.zoe_app_panel, app_label)
+        self.local_repl_panel = self._build_local_repl_panel()
+        self.right_notebook.append_page(self.local_repl_panel, Gtk.Label(label="Local Models & REPL"))
 
-        self.security_os_loaded = False
-        self.security_os_panel = self._build_security_os_panel()
-        sec_label = Gtk.Label(label="Security OS (GEM OS · Cerotto · Kevlar)")
-        self.right_notebook.append_page(self.security_os_panel, sec_label)
+        self._gem_diag_mtime_ns = 0
+        self._gem_diag_rows = []
+        self._gem_selected_row = None
+        self._syncing_gem_sessions = False
+        self.diagnostics_panel = self._build_gem_diagnostics_panel()
+        self.right_notebook.append_page(self.diagnostics_panel, Gtk.Label(label="Diagnostics (A_tau · Phi_4 · VPIN)"))
+
+        self.record_panel = self._build_immutable_record_panel()
+        self.right_notebook.append_page(self.record_panel, Gtk.Label(label="Immutable Record (SHA-384)"))
 
         self.right_notebook.connect("switch-page", self._on_right_notebook_switch)
         self.panes.pack2(self.right_notebook, True, True)
         init_tab = os.environ.get("ZOE_ABLATION_INITIAL_TAB", "").strip().lower()
-        if not init_tab and os.environ.get("ZOE_ABLATION_OPEN_ZOE_TAB", "").strip().lower() in ("1", "true", "yes"):
-            init_tab = "zoe"
-        if init_tab == "zoe":
+        if init_tab in ("diagnostics", "diag", "security-os", "security_os"):
             self.right_notebook.set_current_page(1)
-            GLib.idle_add(self.ensure_zoe_app_loaded)
-        elif init_tab in ("security-os", "security_os", "sec-os"):
+            GLib.idle_add(self.refresh_gem_diagnostics, True)
+        elif init_tab in ("record", "sha384", "ledger"):
             self.right_notebook.set_current_page(2)
-            GLib.idle_add(self.refresh_security_os_status)
+            GLib.idle_add(self.refresh_gem_diagnostics, True)
         self.apply_layout()
         self.register_actions()
 
-    def _build_zoe_app_panel(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    def _apply_nuclide_terminal_style(self):
+        self.preferences.apply_terminal(self.terminal)
+        if getattr(self.preferences, "scheme", "system") == "system":
+            fg = parse_color("#E2E8F0")
+            bg = parse_color("#0B0B0D")
+            pal = [parse_color(c) for c in NUCLIDE_TERMINAL_PALETTE]
+            self.terminal.set_colors(fg, bg, pal)
+
+    def _build_local_repl_panel(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        bar.get_style_context().add_class("nuclide-toolbar")
         bar.set_margin_start(6)
         bar.set_margin_end(6)
-        bar.set_margin_top(4)
-        self.zoe_app_status_label = Gtk.Label(
-            label=f"Zoe Unified App (127.0.0.1:{self.zoe_app_port}) · 17-Eq + White-Box Top-K=16 + 91.26% Token Partition",
-            xalign=0,
-        )
-        self.zoe_app_status_label.set_ellipsize(Pango.EllipsizeMode.END)
-        bar.pack_start(self.zoe_app_status_label, True, True, 0)
+        bar.set_margin_top(6)
 
-        for lbl, pane_key in (
-            ("Talk", "talk"),
-            ("Camera", "video"),
-            ("X-Ray", "xray"),
-            ("17-Eq", "equations"),
-        ):
-            btn = Gtk.Button(label=lbl)
-            btn.set_relief(Gtk.ReliefStyle.NONE)
-            btn.connect("clicked", lambda _b, pk=pane_key: self.load_zoe_app_pane(pk))
-            bar.pack_start(btn, False, False, 0)
+        analyze_btn = Gtk.Button(label="Analyze Selected")
+        analyze_btn.get_style_context().add_class("suggested-action")
+        analyze_btn.set_tooltip_text("Run standalone local model analysis on the selected file or target binary")
+        analyze_btn.connect("clicked", lambda _b: self._send_repl_target_command(cascade=False))
+        bar.pack_start(analyze_btn, False, False, 0)
 
-        send_btn = Gtk.Button(label="Send Target to Zoe RE")
-        send_btn.set_tooltip_text("Send the active binary/node summary into Zoe's partitioned RE terminal")
-        send_btn.connect("clicked", lambda _b: self.send_active_target_to_zoe_re())
-        bar.pack_start(send_btn, False, False, 0)
+        cascade_btn = Gtk.Button(label="Run GEM Cascade")
+        cascade_btn.get_style_context().add_class("nuclide-pink-btn")
+        cascade_btn.set_tooltip_text("Run cross-family Scout + Witness -> Smart escalation with Dominator CLR firewall")
+        cascade_btn.connect("clicked", lambda _b: self._send_repl_target_command(cascade=True))
+        bar.pack_start(cascade_btn, False, False, 0)
 
-        reload_btn = Gtk.Button(label="Reload")
-        reload_btn.set_relief(Gtk.ReliefStyle.NONE)
-        reload_btn.connect("clicked", lambda _b: self.ensure_zoe_app_loaded(force_reload=True))
-        bar.pack_end(reload_btn, False, False, 0)
+        roster_btn = Gtk.Button(label="37 Local Models")
+        roster_btn.set_tooltip_text("List all auto-discovered local models across Ollama, llama.cpp, and PyTorch")
+        roster_btn.connect("clicked", lambda _b: self._feed_repl_line("/models"))
+        bar.pack_start(roster_btn, False, False, 0)
+
+        self.repl_model_badge = Gtk.Label(label=f"Mode: {preset_key_for_command(self.command)} · $0.00 Local")
+        self.repl_model_badge.get_style_context().add_class("nuclide-pill-ok")
+        self.repl_model_badge.set_ellipsize(Pango.EllipsizeMode.END)
+        bar.pack_end(self.repl_model_badge, False, False, 0)
+
         box.pack_start(bar, False, False, 0)
-
-        if WebKit2 is not None:
-            wv = WebKit2.WebView()
-            settings = wv.get_settings()
-            if hasattr(settings, "set_enable_webgl"):
-                settings.set_enable_webgl(True)
-            if hasattr(settings, "set_enable_javascript"):
-                settings.set_enable_javascript(True)
-            if hasattr(settings, "set_media_playback_requires_user_gesture"):
-                settings.set_media_playback_requires_user_gesture(False)
-            if hasattr(settings, "set_enable_media_stream"):
-                settings.set_enable_media_stream(True)
-            if hasattr(settings, "set_enable_webaudio"):
-                settings.set_enable_webaudio(True)
-            if hasattr(settings, "set_enable_mediasource"):
-                settings.set_enable_mediasource(True)
-
-            def _on_perm(webview, request):
-                try:
-                    uri = str(webview.get_uri() or "")
-                    host = (urllib.parse.urlsplit(uri).hostname or "").strip().lower()
-                    is_loopback = host in ("127.0.0.1", "localhost", "::1")
-                    allowed_types = tuple(
-                        cls
-                        for cls in (
-                            getattr(WebKit2, "UserMediaPermissionRequest", None),
-                            getattr(WebKit2, "DeviceInfoPermissionRequest", None),
-                        )
-                        if cls is not None
-                    )
-                    if is_loopback and allowed_types and isinstance(request, allowed_types):
-                        request.allow()
-                        return True
-                except Exception:
-                    pass
-                try:
-                    request.deny()
-                except Exception:
-                    pass
-                return True
-
-            wv.connect("permission-request", _on_perm)
-            wv.set_hexpand(True)
-            wv.set_vexpand(True)
-            self.zoe_webview = wv
-            box.pack_start(wv, True, True, 0)
-        else:
-            fallback = Gtk.Label(
-                label=(
-                    f"Embedded WebKit2GTK unavailable in this environment.\n"
-                    f"Open Zoe Unified App directly at http://127.0.0.1:{self.zoe_app_port}/"
-                ),
-                xalign=0.5,
-                yalign=0.5,
-            )
-            box.pack_start(fallback, True, True, 12)
+        box.pack_start(self.terminal, True, True, 0)
         return box
 
-    def _on_right_notebook_switch(self, _notebook, _page, page_num):
-        if page_num == 1:
-            self.ensure_zoe_app_loaded()
-        elif page_num == 2 and not self.security_os_loaded:
-            self.refresh_security_os_status()
+    def _feed_repl_line(self, line):
+        if self.closed or self.agent_pid is None or self.agent_exited:
+            return
+        try:
+            self.terminal.feed_child((str(line).strip() + "\n").encode("utf-8"))
+        except Exception:
+            pass
 
-    def _build_security_os_panel(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=10)
-        header = Gtk.Label(xalign=0)
-        header.set_markup(
-            "<b>Side-by-Side Security OS Control Plane</b>  "
-            "<span size='small'>GEM OS (UEFI/KVM + UMA) · Zoe (91.26% Partition) · ABL∀TION · CEROTTO · KEVLAR · BYO-AI</span>"
-        )
-        header.set_line_wrap(True)
-        box.pack_start(header, False, False, 0)
+    def _selected_binary_candidate(self):
+        if self.selected_event is not None:
+            ev_path = str(self.selected_event.get("evidence") or self.selected_event.get("label") or "").strip()
+            if ev_path:
+                cand = Path(ev_path)
+                if not cand.is_absolute():
+                    cand = Path(self.session.target) / ev_path
+                if cand.is_file():
+                    return cand
+        tgt = Path(self.session.target)
+        if tgt.is_file():
+            return tgt
+        if tgt.is_dir():
+            for ext in ("*.o", "*.a", "*.elf", "*.so", "*.bin"):
+                matches = sorted(tgt.glob(ext))
+                if matches:
+                    return matches[0]
+        return tgt
 
-        self.security_os_status_label = Gtk.Label(
-            label="Security OS ready. Click Refresh Status or launch any plane below.",
-            xalign=0,
-        )
-        self.security_os_status_label.set_line_wrap(True)
-        box.pack_start(self.security_os_status_label, False, False, 0)
+    def _send_repl_target_command(self, cascade=False):
+        cand = self._selected_binary_candidate()
+        self.right_notebook.set_current_page(0)
+        if cascade:
+            self._feed_repl_line(f"/cascade {cand}")
+        else:
+            self._feed_repl_line(f"/local-gem {cand}")
 
-        row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        gem_split_btn = Gtk.Button(label="Launch GEM OS (50/50 Side-by-Side)")
-        gem_split_btn.get_style_context().add_class("suggested-action")
-        gem_split_btn.set_tooltip_text("Boot Zoe-GEM OS UEFI/KVM side-by-side with 4 MB UMA airlock")
-        gem_split_btn.connect("clicked", lambda _b: self.run_security_os_action("gem_os_split"))
-        row1.pack_start(gem_split_btn, False, False, 0)
+    def hot_switch_repl_preset(self, preset_key):
+        if hasattr(self, "repl_model_badge"):
+            self.repl_model_badge.set_text(f"Mode: {preset_key} · $0.00 Local")
+        if preset_key == "gem-cascade":
+            self._feed_repl_line("/model cascade")
+        elif preset_key.startswith("local-gem:"):
+            self._feed_repl_line(f"/model {preset_key.split(':', 1)[1]}")
+        elif preset_key == "zoe-auto":
+            self._feed_repl_line("/model auto")
 
-        gem_desk_btn = Gtk.Button(label="GEM OS Desktop")
-        gem_desk_btn.set_tooltip_text("Launch host native GTK GEM OS desktop (graphics-environment-manager)")
-        gem_desk_btn.connect("clicked", lambda _b: self.run_security_os_action("gem_os_desktop"))
-        row1.pack_start(gem_desk_btn, False, False, 0)
+    def _make_kpi_card(self, title_txt, accent_class):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        card.get_style_context().add_class("nuclide-kpi-card")
+        card.get_style_context().add_class(accent_class)
+        lbl = Gtk.Label(label=title_txt, xalign=0)
+        lbl.get_style_context().add_class("nuclide-kpi-label")
+        val = Gtk.Label(label="-", xalign=0)
+        val.get_style_context().add_class("nuclide-kpi-value")
+        val.set_ellipsize(Pango.EllipsizeMode.END)
+        sub = Gtk.Label(label="", xalign=0)
+        sub.get_style_context().add_class("nuclide-kpi-sub")
+        sub.set_ellipsize(Pango.EllipsizeMode.END)
+        card.pack_start(lbl, False, False, 0)
+        card.pack_start(val, False, False, 0)
+        card.pack_start(sub, False, False, 0)
+        return card, val, sub
 
-        frontier_btn = Gtk.Button(label="Frontier OS (:8780)")
-        frontier_btn.set_tooltip_text("Open live Zoe Frontier OS inside the embedded browser pane")
-        frontier_btn.connect("clicked", lambda _b: self.open_frontier_os_in_webview())
-        row1.pack_start(frontier_btn, False, False, 0)
+    def _build_gem_diagnostics_panel(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=8)
 
-        cerotto_btn = Gtk.Button(label="Open Cerotto Forensics")
-        cerotto_btn.set_tooltip_text("Open CEROTTO + GEM GTK forensic case workbench wired to Zoe 91% partition")
-        cerotto_btn.connect("clicked", lambda _b: self.run_security_os_action("cerotto_launch"))
-        row1.pack_start(cerotto_btn, False, False, 0)
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        bar.get_style_context().add_class("nuclide-toolbar")
+        bar.pack_start(Gtk.Label(label="GEM Session:", xalign=0), False, False, 0)
+        self.gem_session_combo = Gtk.ComboBoxText()
+        self.gem_session_combo.set_hexpand(True)
+        self.gem_session_combo.connect("changed", self._on_gem_session_changed)
+        bar.pack_start(self.gem_session_combo, True, True, 0)
 
-        verify_btn = Gtk.Button(label="Verify Cerotto Seals")
-        verify_btn.set_tooltip_text("Run CEROTTO C11 SHA-256 origin verification on live Security OS case DB")
-        verify_btn.connect("clicked", lambda _b: self.run_security_os_action("cerotto_verify"))
-        row1.pack_start(verify_btn, False, False, 0)
+        self.gem_chain_pill = Gtk.Label(label="SHA-384 PENDING")
+        self.gem_chain_pill.get_style_context().add_class("nuclide-pill-ok")
+        bar.pack_start(self.gem_chain_pill, False, False, 0)
 
         refresh_btn = Gtk.Button(label="Refresh")
-        refresh_btn.set_relief(Gtk.ReliefStyle.NONE)
-        refresh_btn.connect("clicked", lambda _b: self.refresh_security_os_status())
-        row1.pack_end(refresh_btn, False, False, 0)
-        box.pack_start(row1, False, False, 0)
+        refresh_btn.connect("clicked", lambda _b: self.refresh_gem_diagnostics(force=True))
+        bar.pack_end(refresh_btn, False, False, 0)
+        box.pack_start(bar, False, False, 0)
 
-        kevlar_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.kevlar_probe_entry = Gtk.Entry()
-        self.kevlar_probe_entry.set_placeholder_text(
-            "Kevlar strict CDR/DLP test payload (e.g. MCP tool call args or untrusted binary string)..."
-        )
-        self.kevlar_probe_entry.set_hexpand(True)
-        kevlar_row.pack_start(self.kevlar_probe_entry, True, True, 0)
+        kpi_grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, homogeneous=True)
+        c1, self.kpi_model_val, self.kpi_model_sub = self._make_kpi_card("ACTIVE MODEL / TURNS", "nuclide-kpi-blue")
+        c2, self.kpi_atau_val, self.kpi_atau_sub = self._make_kpi_card("ACCESSIBLE VOLUME A_tau", "nuclide-kpi-pink")
+        c3, self.kpi_phi4_val, self.kpi_phi4_sub = self._make_kpi_card("QUARTIC SHARPNESS Phi_4", "nuclide-kpi-blue")
+        c4, self.kpi_fw_val, self.kpi_fw_sub = self._make_kpi_card("VPIN & CLR FIREWALL", "nuclide-kpi-pink")
+        for c in (c1, c2, c3, c4):
+            kpi_grid.pack_start(c, True, True, 0)
+        box.pack_start(kpi_grid, False, False, 0)
 
-        kevlar_btn = Gtk.Button(label="Kevlar CDR/DLP Inspect")
-        kevlar_btn.set_tooltip_text("Inspect payload through KEVLAR strict CDR/DLP firewall and log receipt in Cerotto")
-        kevlar_btn.connect("clicked", lambda _b: self.run_security_os_action("kevlar_check"))
-        kevlar_row.pack_start(kevlar_btn, False, False, 0)
-        box.pack_start(kevlar_row, False, False, 0)
+        # Seq, Regime, Model, Task, Tool, Firewall, A_tau, Phi_4, Wall, RowIdx
+        self.diag_store = Gtk.ListStore(int, str, str, str, str, str, str, str, str, int)
+        self.diag_tree = Gtk.TreeView(model=self.diag_store)
+        self.diag_tree.set_headers_visible(True)
+        self.diag_tree.get_accessible().set_name("GEM Diagnostic Traces")
+        for col_idx, (col_title, expand) in enumerate((
+            ("#", False),
+            ("Regime", False),
+            ("Model", True),
+            ("Task / Target", True),
+            ("Tool", False),
+            ("Firewall", False),
+            ("A_tau", False),
+            ("Phi_4", False),
+            ("Wall", False),
+        )):
+            renderer = Gtk.CellRendererText()
+            if expand:
+                renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
+            col = Gtk.TreeViewColumn(col_title, renderer, text=col_idx)
+            col.set_resizable(True)
+            col.set_expand(expand)
+            self.diag_tree.append_column(col)
+        self.diag_tree.get_selection().connect("changed", self._on_diag_row_selected)
+        self.diag_tree.connect("row-activated", lambda *_a: self.right_notebook.set_current_page(2))
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_shadow_type(Gtk.ShadowType.IN)
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scroller.set_hexpand(True)
         scroller.set_vexpand(True)
-        self.security_os_console = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
-        self.security_os_console.set_monospace(True)
-        self.security_os_console.get_accessible().set_name("Security OS Telemetry Console")
-        self.security_os_console.get_accessible().set_description(
-            "Live status and audit output for GEM OS, Zoe 91% partitioner, Cerotto forensics, and Kevlar firewall."
-        )
-        scroller.add(self.security_os_console)
+        scroller.add(self.diag_tree)
         box.pack_start(scroller, True, True, 0)
+
+        self.diag_summary_label = Gtk.Label(
+            label="Select any trace row to inspect its Output Distribution Simplex and Immutable Record (SHA-384).",
+            xalign=0,
+        )
+        self.diag_summary_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.diag_summary_label.get_style_context().add_class("nuclide-kpi-sub")
+        box.pack_start(self.diag_summary_label, False, False, 0)
+
+        self._populate_gem_session_combo()
         return box
 
-    def _set_security_os_console_text(self, text):
-        if self.closed or not hasattr(self, "security_os_console"):
+    def _build_immutable_record_panel(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=8)
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        bar.get_style_context().add_class("nuclide-toolbar")
+        self.record_header_label = Gtk.Label(label="Immutable Record (SHA-384) · No trace selected yet", xalign=0)
+        self.record_header_label.set_ellipsize(Pango.EllipsizeMode.END)
+        bar.pack_start(self.record_header_label, True, True, 0)
+
+        copy_btn = Gtk.Button(label="Copy JSON")
+        copy_btn.connect("clicked", self._copy_selected_record_json)
+        bar.pack_end(copy_btn, False, False, 0)
+
+        open_gem_btn = Gtk.Button(label="Open Full GEM Workbench")
+        open_gem_btn.get_style_context().add_class("suggested-action")
+        open_gem_btn.connect("clicked", self._launch_full_gem_workbench)
+        bar.pack_end(open_gem_btn, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+
+        simplex_scroller = Gtk.ScrolledWindow()
+        simplex_scroller.set_size_request(-1, 180)
+        simplex_scroller.set_shadow_type(Gtk.ShadowType.IN)
+        self.record_simplex_view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.record_simplex_view.set_monospace(True)
+        self.record_simplex_view.get_buffer().set_text(
+            "Select a trace row in Diagnostics (Alt+D) to view its Output Distribution Simplex and Dominator CLR audit."
+        )
+        simplex_scroller.add(self.record_simplex_view)
+        box.pack_start(simplex_scroller, False, False, 0)
+
+        json_scroller = Gtk.ScrolledWindow()
+        json_scroller.set_shadow_type(Gtk.ShadowType.IN)
+        json_scroller.set_hexpand(True)
+        json_scroller.set_vexpand(True)
+        self.record_json_view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.record_json_view.set_monospace(True)
+        self.record_json_view.get_accessible().set_name("Immutable Record SHA-384 JSON")
+        json_scroller.add(self.record_json_view)
+        box.pack_start(json_scroller, True, True, 0)
+        return box
+
+    def _populate_gem_session_combo(self):
+        if getattr(self, "_syncing_gem_sessions", False):
+            return
+        self._syncing_gem_sessions = True
+        try:
+            sessions = list_ablation_gem_sessions(limit=24)
+            active = self.gem_session_combo.get_active_id() if hasattr(self, "gem_session_combo") else None
+            self.gem_session_combo.remove_all()
+            if not sessions:
+                self.gem_session_combo.append("", "(No GEM sessions recorded yet)")
+                self.gem_session_combo.set_active(0)
+                return
+            ids = []
+            for s in sessions:
+                tag = f"[ABLATION] {s['name']}" if s["is_ablation"] else s["name"]
+                self.gem_session_combo.append(s["path"], tag)
+                ids.append(s["path"])
+            if active and active in ids:
+                self.gem_session_combo.set_active_id(active)
+            else:
+                self.gem_session_combo.set_active(0)
+        finally:
+            self._syncing_gem_sessions = False
+
+    def _on_gem_session_changed(self, _combo):
+        if getattr(self, "_syncing_gem_sessions", False):
+            return
+        self.refresh_gem_diagnostics(force=True, reload_list=False)
+
+    def _on_right_notebook_switch(self, _notebook, _page, page_num):
+        if page_num in (1, 2):
+            self.refresh_gem_diagnostics(force=False)
+
+    def refresh_gem_diagnostics(self, force=False, reload_list=True):
+        if self.closed or not hasattr(self, "gem_session_combo"):
             return False
-        buf = self.security_os_console.get_buffer()
-        buf.set_text(str(text))
+        if force and reload_list:
+            self._populate_gem_session_combo()
+        session_path = self.gem_session_combo.get_active_id()
+        if not session_path:
+            return False
+        snap = read_gem_session_snapshot(session_path, max_rows=200)
+        if not force and snap["mtime_ns"] == self._gem_diag_mtime_ns and self._gem_diag_rows:
+            return False
+        self._gem_diag_mtime_ns = snap["mtime_ns"]
+        self._gem_diag_rows = snap["rows"]
+
+        self.kpi_model_val.set_text(str(snap["active_model"])[:28])
+        self.kpi_model_sub.set_text(f"{snap['total_events']} WAL events · {snap['probe_count']} probes")
+        self.kpi_atau_val.set_text(f"{snap['mean_a_tau']:.2f}")
+        self.kpi_atau_sub.set_text("Mean superlevel support (tau=0.12)")
+        self.kpi_phi4_val.set_text(f"{snap['mean_phi4']:.3f}")
+        self.kpi_phi4_sub.set_text("Mean quartic sharpness ||p||_4")
+        self.kpi_fw_val.set_text(f"VPIN {snap['max_vpin']:.2f} | BLK {snap['firewall_blocked']}")
+        self.kpi_fw_sub.set_text(f"CLR allowed={snap['firewall_allowed']} · executed=False")
+
+        if snap["chain_ok"]:
+            self.gem_chain_pill.set_text(f"SHA-384 VERIFIED ({snap['total_events']})")
+        else:
+            self.gem_chain_pill.set_text("SHA-384 EMPTY")
+
+        self.diag_store.clear()
+        for idx, row in enumerate(self._gem_diag_rows):
+            self.diag_store.append([
+                int(row["seq"]),
+                str(row["regime"]),
+                str(row["model"]),
+                str(row["task_id"]),
+                str(row["tool"]),
+                str(row["firewall"]),
+                str(row["a_tau"]) if row["a_tau"] else "-",
+                f"{row['phi4']:.3f}" if row["phi4"] else "-",
+                f"{row['wall_s']:.1f}s" if row["wall_s"] else "-",
+                idx,
+            ])
+        if self._gem_diag_rows:
+            self._show_diag_record(self._gem_diag_rows[0])
         return False
 
-    def open_frontier_os_in_webview(self):
-        self.right_notebook.set_current_page(1)
-        if self.zoe_webview is not None:
-            url = "http://127.0.0.1:8780/"
-            self.zoe_app_loaded = True
-            self.zoe_webview.load_uri(url)
-            self.zoe_app_status_label.set_text(
-                f"Zoe Frontier OS [LOOPBACK] · {url} · Click Talk/Camera/17-Eq above to switch back to Zoe App"
+    def _on_diag_row_selected(self, selection):
+        model, tree_iter = selection.get_selected()
+        if tree_iter is None:
+            return
+        idx = int(model[tree_iter][9])
+        if 0 <= idx < len(self._gem_diag_rows):
+            self._show_diag_record(self._gem_diag_rows[idx])
+
+    def _show_diag_record(self, row):
+        self._gem_selected_row = row
+        sha_short = (row.get("event_sha384") or "unsigned")[:16]
+        self.diag_summary_label.set_text(
+            f"#{row['seq']} {row['model']} | {row['task_id']} | tool={row['tool']} fw={row['firewall']} | "
+            f"A_tau={row['a_tau']} Phi_4={row['phi4']:.3f} | sha384={sha_short}..."
+        )
+        if hasattr(self, "record_header_label"):
+            self.record_header_label.set_text(
+                f"Immutable Record #{row['seq']} · {row['model']} · {row['task_id']} · sha384={sha_short}..."
+            )
+            self.record_simplex_view.get_buffer().set_text(format_simplex_text(row))
+            self.record_json_view.get_buffer().set_text(
+                json.dumps(row.get("raw") or row, indent=2, sort_keys=True)
             )
 
-    def refresh_security_os_status(self):
-        self.security_os_loaded = True
-        self.security_os_status_label.set_text("Probing all 5 Security OS planes on loopback...")
+    def _copy_selected_record_json(self, _btn=None):
+        if not self._gem_selected_row:
+            return
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        cb.set_text(json.dumps(self._gem_selected_row.get("raw") or self._gem_selected_row, indent=2, sort_keys=True), -1)
 
-        def _worker():
+    def _launch_full_gem_workbench(self, _btn=None):
+        gem_bin = shutil.which("gem-dashboard") or "/home/cowboy/bin/gem-dashboard"
+        if Path(gem_bin).exists():
             try:
-                from ablation.zoe_stem.security_os_bridge import probe_security_os_stack
-
-                snap = probe_security_os_stack(zoe_port=self.zoe_app_port, timeout=0.6)
-                planes = snap.get("planes", {})
-                zoe_app = snap.get("zoe_application", {})
-                gem_os = snap.get("gem_os", {})
-                uma = gem_os.get("uma_airlock", {})
-                cer = snap.get("cerotto", {})
-                kev = snap.get("kevlar", {})
-                part = zoe_app.get("partition_savings", {})
-                byo = ", ".join(snap.get("byo_agents_available", ())) or "none detected"
-                headline = (
-                    f"Planes Ready: {snap.get('planes_ready')}/{snap.get('planes_total')} | "
-                    f"Zoe Loopback: {zoe_app.get('online_count')}/{zoe_app.get('total_endpoints')} "
-                    f"({zoe_app.get('equations_wired', 0)} eq) | "
-                    f"Token Reduction: {part.get('benchmark_verified_reduction_pct', 91.26)}% | "
-                    f"BYO AIs: {byo}"
-                )
-                lines = [
-                    "=== SIDE-BY-SIDE SECURITY OS STATUS ===",
-                    f"Planes ({snap.get('planes_ready')}/{snap.get('planes_total')}): "
-                    + ", ".join(f"{k}={'OK' if v else 'OFFLINE'}" for k, v in planes.items()),
-                    f"GEM OS UEFI/KVM : launcher={gem_os.get('launcher_present')} iso={gem_os.get('uefi_iso_present')} "
-                    f"lts_iso={gem_os.get('lts_iso_present')} frontier_8780={gem_os.get('frontier_os_online')}",
-                    f"UMA Airlock     : shm={uma.get('uma_shm_present')} ({uma.get('uma_shm_bytes', 0)} B) "
-                    f"gate={uma.get('gate')} audit_entries={uma.get('audit_entries')}",
-                    f"Zoe App (:8770) : online={zoe_app.get('online_count')}/{zoe_app.get('total_endpoints')} "
-                    f"equations={zoe_app.get('equations_wired', 0)} saved_tokens={part.get('tokens_saved', 0)}",
-                    f"CEROTTO + GEM   : binary={cer.get('binary_present')} workbench={cer.get('workbench_present')} "
-                    f"events={cer.get('recorded_events', 0)} db={cer.get('case_db_path')}",
-                    f"KEVLAR Firewall : ready={kev.get('ready')} default_mode={kev.get('default_mode')} "
-                    f"log={kev.get('forensic_log_path')}",
-                    f"BYO AI CLIs     : {byo}",
-                    f"Epistemic Rule  : {snap.get('epistemic_firewall')}",
-                    "Constitutional  : advisory_only=True | clinical_action_authorized=False | cloud_tokens_used=0",
-                ]
-                detail = "\n".join(lines)
-            except Exception as exc:
-                headline = f"Security OS probe error: {exc}"
-                detail = headline
-
-            def _apply():
-                if self.closed:
-                    return False
-                self.security_os_status_label.set_text(headline)
-                self._set_security_os_console_text(detail)
-                return False
-
-            GLib.idle_add(_apply)
-
-        threading.Thread(target=_worker, daemon=True).start()
-        return False
-
-    def run_security_os_action(self, action_key):
-        payload_text = ""
-        if action_key == "kevlar_check" and hasattr(self, "kevlar_probe_entry"):
-            payload_text = self.kevlar_probe_entry.get_text().strip() or (
-                f"Analyze target {getattr(self.session, 'target', 'sample.bin')} safely via MCP"
-            )
-
-        def _worker():
-            try:
-                from ablation.zoe_stem.security_os_bridge import (
-                    kevlar_inspect_payload,
-                    launch_cerotto_workbench,
-                    launch_gem_os,
-                    record_cerotto_event,
-                    verify_cerotto_case,
-                )
-
-                if action_key == "gem_os_split":
-                    res = launch_gem_os("split")
-                    res["cerotto_receipt"] = record_cerotto_event(
-                        "gem_os_split_launched",
-                        details={"mode": "split", "ok": res.get("ok"), "pid": res.get("pid")},
-                    )
-                elif action_key == "gem_os_desktop":
-                    res = launch_gem_os("desktop")
-                    res["cerotto_receipt"] = record_cerotto_event(
-                        "gem_os_desktop_launched",
-                        details={"mode": "desktop", "ok": res.get("ok"), "pid": res.get("pid")},
-                    )
-                elif action_key == "cerotto_launch":
-                    res = launch_cerotto_workbench()
-                elif action_key == "cerotto_verify":
-                    res = verify_cerotto_case()
-                elif action_key == "kevlar_check":
-                    res = kevlar_inspect_payload(payload_text, tool_name="ablation_workbench_probe", record_forensics=True)
-                else:
-                    res = {"ok": False, "error": f"Unknown action: {action_key}"}
-                out = json.dumps(res, indent=2, default=str)
-                headline = f"Security OS action '{action_key}': ok={res.get('ok')}"
-            except Exception as exc:
-                headline = f"Security OS action '{action_key}' failed: {exc}"
-                out = headline
-
-            def _apply():
-                if self.closed:
-                    return False
-                self.security_os_status_label.set_text(headline)
-                self._set_security_os_console_text(out)
-                return False
-
-            GLib.idle_add(_apply)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def load_zoe_app_pane(self, pane_key="talk"):
-        self.right_notebook.set_current_page(1)
-        self.ensure_zoe_app_loaded(start_pane=pane_key, force_reload=True)
-
-    def send_active_target_to_zoe_re(self):
-        target_str = str(getattr(self.session, "target", "") or "")
-        selected_id = ""
-        try:
-            state = self.session.current_state()
-            selected_id = str(state.get("selected_id") or "")
-        except Exception:
-            selected_id = ""
-        cmd_line = f"/partition Analyze target {target_str} (selected node: {selected_id or 'root'}) for security sinks and minimal CFG crux.\n"
-        self.right_notebook.set_current_page(0)
-        try:
-            self.terminal.feed_child(cmd_line.encode("utf-8"))
-        except Exception:
-            pass
-
-    def ensure_zoe_app_loaded(self, start_pane="talk", force_reload=False):
-        if self.zoe_webview is None:
-            return False
-        if self.zoe_app_loaded and not force_reload:
-            return False
-        url = f"http://127.0.0.1:{self.zoe_app_port}/?start={start_pane}"
-        self.zoe_app_status_label.set_text(f"Connecting to Zoe Unified App ({url})...")
-
-        def _boot_and_load():
-            ok = False
-            try:
-                from ablation.zoe_stem.zoe_app_bridge import ensure_zoe_app_server
-                res = ensure_zoe_app_server(port=self.zoe_app_port, headless=True, timeout_s=10.0)
-                ok = bool(res.get("ok"))
+                subprocess.Popen([gem_bin], start_new_session=True)
             except Exception:
-                ok = False
-
-            def _finish():
-                if self.closed or self.zoe_webview is None:
-                    return False
-                self.zoe_app_loaded = True
-                self.zoe_webview.load_uri(url)
-                state_txt = "ONLINE" if ok else "OFFLINE (run /home/cowboy/bin/talk-to-zoe)"
-                self.zoe_app_status_label.set_text(
-                    f"Zoe Unified App [{state_txt}] · {url} · Mic + Camera + 17-Eq + 91.26% Token Partition"
-                )
-                return False
-
-            GLib.idle_add(_finish)
-
-        threading.Thread(target=_boot_and_load, daemon=True).start()
-        return False
+                pass
 
     def run_accessible_volume(self, _button=None):
         if getattr(self, "measurement_running", False):
@@ -2348,9 +2398,22 @@ class InvestigationWorkspace(Gtk.Box):
             if full_width <= 1:
                 return
             self.full_action_width = full_width
-        self.actions_compact = allocation.width < self.full_action_width
-        for label in self.action_labels:
-            label.set_visible(not self.actions_compact)
+        hysteresis = 24
+        if self.actions_compact:
+            desired_compact = allocation.width < (self.full_action_width + hysteresis)
+        else:
+            desired_compact = allocation.width < self.full_action_width
+        if desired_compact == self.actions_compact:
+            return
+        self.actions_compact = desired_compact
+
+        def _apply_compact():
+            if not getattr(self, "closed", False):
+                for label in self.action_labels:
+                    label.set_visible(not self.actions_compact)
+            return False
+
+        GLib.idle_add(_apply_compact)
 
     def update_row_colors(self, *_args):
         style = self.tree.get_style_context()
@@ -2360,12 +2423,16 @@ class InvestigationWorkspace(Gtk.Box):
             base = style.get_background_color(Gtk.StateFlags.NORMAL)
         if not found_text:
             text = style.get_color(Gtk.StateFlags.NORMAL)
-        self.alternate_row = Gdk.RGBA(
+        new_row = Gdk.RGBA(
             red=base.red * 0.945 + text.red * 0.055,
             green=base.green * 0.945 + text.green * 0.055,
             blue=base.blue * 0.945 + text.blue * 0.055,
             alpha=1,
         )
+        prev = getattr(self, "alternate_row", None)
+        if prev is not None and prev.to_string() == new_row.to_string():
+            return
+        self.alternate_row = new_row
         self.tree.queue_draw()
 
     def render_row_background(self, _column, renderer, model, tree_iter, kind=None):
@@ -2722,6 +2789,8 @@ class InvestigationWorkspace(Gtk.Box):
                 self.reload()
         except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
             self.show_error(error)
+        if hasattr(self, "right_notebook") and self.right_notebook.get_current_page() in (1, 2):
+            self.refresh_gem_diagnostics(force=False)
         return GLib.SOURCE_CONTINUE
 
     def on_select(self, selection):
@@ -3021,7 +3090,7 @@ class InvestigationWorkspace(Gtk.Box):
         self.panes.show_all()
 
     def apply_preferences(self):
-        self.preferences.apply_terminal(self.terminal)
+        self._apply_nuclide_terminal_style()
         self.apply_layout()
         self.show_all()
 

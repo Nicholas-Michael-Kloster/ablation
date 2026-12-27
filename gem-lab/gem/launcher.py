@@ -11,6 +11,11 @@ PARTITION_TARGETS = ("handoff", "agy", "codex", "claude", "openai", "gemini", "b
 
 AGENT_MODE_PRESETS = {
     "zoe-auto": "Zoe Offline ($0.00 Default)",
+    "gem-cascade": "ABLATION + GEM Cascade (gemma4 + granite4 -> Qwen4, $0.00)",
+    "local-gem:gemma4:e4b": "Local Model: gemma4:e4b (Google Fast, $0.00)",
+    "local-gem:granite4:3b": "Local Model: granite4:3b (IBM Fast, $0.00)",
+    "local-gem:Qwen/Qwen4-35B-A3B": "Local Model: Qwen4-35B-A3B (Alibaba MoE :8088, $0.00)",
+    "local-gem:phi4:14b": "Local Model: phi4:14b (Microsoft 14B, $0.00)",
     "zoe-partition:handoff": "Zoe Partition -> Handoff ($0.00 Slice)",
     "zoe-partition:agy": "Zoe Partition -> Antigravity",
     "zoe-partition:codex": "Zoe Partition -> Codex",
@@ -19,6 +24,31 @@ AGENT_MODE_PRESETS = {
     "zoe-partition:gemini": "Zoe Partition -> Gemini",
     "zoe-partition:bedrock": "Zoe Partition -> Bedrock",
 }
+
+
+def local_gem_command(model_id=None, cascade=False):
+    if cascade:
+        return [
+            sys.executable,
+            "-m",
+            "ablation.cli",
+            "zoe",
+            "--mode",
+            "gem-cascade",
+            "--repl",
+        ]
+    cmd = [
+        sys.executable,
+        "-m",
+        "ablation.cli",
+        "zoe",
+        "--mode",
+        "local-gem",
+    ]
+    if model_id:
+        cmd.extend(["--model", str(model_id)])
+    cmd.append("--repl")
+    return cmd
 
 
 def zoe_partition_command(escalate_to="handoff"):
@@ -40,6 +70,11 @@ def zoe_partition_command(escalate_to="handoff"):
 
 def command_for_agent_preset(preset_key):
     key = str(preset_key or "zoe-auto").strip()
+    if key == "gem-cascade":
+        return local_gem_command(cascade=True)
+    if key.startswith("local-gem:"):
+        _, model_id = key.split(":", 1)
+        return local_gem_command(model_id=model_id, cascade=False)
     if key.startswith("zoe-partition:"):
         _, target = key.split(":", 1)
         return zoe_partition_command(target)
@@ -52,17 +87,29 @@ def preset_key_for_command(command):
     args = [str(x) for x in command]
     if "--mode" in args:
         idx = args.index("--mode")
-        if idx + 1 < len(args) and args[idx + 1] == "zoe-partition":
-            target = "handoff"
-            if "--escalate-to" in args:
-                t_idx = args.index("--escalate-to")
-                if t_idx + 1 < len(args):
-                    cand = args[t_idx + 1].strip().lower()
-                    if cand == "antigravity":
-                        cand = "agy"
-                    if cand in PARTITION_TARGETS:
-                        target = cand
-            return f"zoe-partition:{target}"
+        if idx + 1 < len(args):
+            mode_val = args[idx + 1]
+            if mode_val == "gem-cascade":
+                return "gem-cascade"
+            if mode_val == "local-gem":
+                if "--model" in args:
+                    m_idx = args.index("--model")
+                    if m_idx + 1 < len(args):
+                        cand = f"local-gem:{args[m_idx + 1].strip()}"
+                        if cand in AGENT_MODE_PRESETS:
+                            return cand
+                return "local-gem:gemma4:e4b"
+            if mode_val == "zoe-partition":
+                target = "handoff"
+                if "--escalate-to" in args:
+                    t_idx = args.index("--escalate-to")
+                    if t_idx + 1 < len(args):
+                        cand = args[t_idx + 1].strip().lower()
+                        if cand == "antigravity":
+                            cand = "agy"
+                        if cand in PARTITION_TARGETS:
+                            target = cand
+                return f"zoe-partition:{target}"
     return "zoe-auto"
 
 

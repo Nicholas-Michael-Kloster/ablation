@@ -2294,19 +2294,28 @@ def cmd_zoe(args):
             probes = probe_local_endpoints(timeout_sec=0.35)
             llama_up = probes['llama_server']['available']
             ollama_up = probes['ollama']['available']
+            try:
+                from ablation.zoe_stem.local_gem_bridge import discover_local_model_roster
+                _roster_snap = discover_local_model_roster()
+                _local_summary = (
+                    f"{_roster_snap['total_discovered']} models merged "
+                    f"({_roster_snap['prebuilt_fast_count']} Fast, {_roster_snap['smart_heavy_count']} Smart)"
+                )
+            except Exception:
+                _local_summary = "probe deferred"
             print(render_terminal_emblem(accessible=a11y.accessible, no_color=a11y.no_color), flush=True)
             print(
-                f"Ablation x Zoe Frontier Interactive REPL "
-                f"(mode={cfg.mode}, cloud_tokens_used=0, advisory_only=True)",
+                f"ABLATION + GEM Standalone Interactive REPL "
+                f"(mode={cfg.mode}, model={cfg.model or 'auto'}, cloud_tokens_used=0, advisory_only=True)",
                 flush=True,
             )
             print(
-                f"  Gear 1 ELIZA: ready | llama-server: {'online' if llama_up else 'offline'} "
-                f"| Ollama: {'online' if ollama_up else 'offline'} | Amazon/CellGemma/OS: merged",
+                f"  Local Models: {_local_summary} | llama-server: {'online' if llama_up else 'offline'} "
+                f"| Ollama: {'online' if ollama_up else 'offline'} | Dominator CLR Firewall: active",
                 flush=True,
             )
             print(
-                "  Type any RE question, or /app /partition /security-os /kevlar /cerotto /sisters /os /amazon /cellgemma /autonomy /tiers /safety /module /headless /exit.",
+                "  Type any RE question, or /models /model <tag> /cascade <q> /local-gem <bin> [model] /app /partition /security-os /kevlar /cerotto /sisters /safety /exit.",
                 flush=True,
             )
 
@@ -2441,8 +2450,77 @@ def cmd_zoe(args):
                 from ablation.zoe_stem.security_os_bridge import verify_cerotto_case
                 print(json.dumps(verify_cerotto_case(), indent=2), flush=True)
                 continue
+            if low_cmd == "/models":
+                from ablation.zoe_stem.local_gem_bridge import discover_local_model_roster
+                r_snap = discover_local_model_roster()
+                print(
+                    f"ABLATION + GEM Local Models ({r_snap['total_discovered']} discovered: "
+                    f"{r_snap['prebuilt_fast_count']} Fast, {r_snap['smart_heavy_count']} Smart | "
+                    f"active mode={cfg.mode}, model={cfg.model or 'auto'}):",
+                    flush=True,
+                )
+                for tier_k, title_k in (("prebuilt_fast", "Prebuilt / Fast"), ("smart_heavy", "Smart / Heavy")):
+                    print(f"  [{title_k}]", flush=True)
+                    for m in r_snap[tier_k]:
+                        mark = "*" if cfg.model == m["model_id"] else " "
+                        print(f"   {mark} {m['model_id']:40s} | {m['family']:16s} | {m['backend']:18s} | logprobs={m['supports_logprobs']}", flush=True)
+                continue
+            if low_cmd == "/model" or low_cmd.startswith("/model "):
+                chosen_tag = user_line[len("/model"):].strip()
+                if not chosen_tag:
+                    print(f"Active mode={cfg.mode}, model={cfg.model or 'auto'}. Usage: /model <tag|cascade|auto>", flush=True)
+                elif chosen_tag.lower() == "cascade":
+                    cfg = resolve_provider_config("gem-cascade", model=None, offline_only=True)
+                    provider = AgentProvider(cfg)
+                    print("Switched active REPL mode to gem-cascade (Scout + Witness -> Smart / NO_TRADE, $0.00).", flush=True)
+                elif chosen_tag.lower() == "auto":
+                    cfg = resolve_provider_config("zoe-auto", model=None, offline_only=offline)
+                    provider = AgentProvider(cfg)
+                    print("Switched active REPL mode to zoe-auto (auto local routing, $0.00).", flush=True)
+                else:
+                    cfg = resolve_provider_config("local-gem", model=chosen_tag, offline_only=True)
+                    provider = AgentProvider(cfg)
+                    print(f"Switched active local model to {chosen_tag} (mode=local-gem, GEM telemetry active, $0.00).", flush=True)
+                continue
+            if low_cmd == "/cascade" or low_cmd.startswith("/cascade "):
+                c_arg = user_line[len("/cascade"):].strip()
+                if not c_arg:
+                    print("Usage: /cascade <binary_path_or_question>", flush=True)
+                elif Path(c_arg).expanduser().is_file():
+                    from ablation.zoe_stem.local_gem_bridge import run_standalone_local_binary_analysis
+                    c_out = run_standalone_local_binary_analysis(Path(c_arg).expanduser(), cascade=True)
+                    print(json.dumps(c_out, indent=2) if as_json else (
+                        f"[GEM Cascade] {c_out['binary']} -> decision={c_out['decision']} tool={c_out['tool']} "
+                        f"fw={c_out['firewall']['action']} answer={c_out['answer']} "
+                        f"A_tau={c_out['geometry']['a_tau']} Phi_4={c_out['geometry']['phi4']:.3f} "
+                        f"chain_ok={c_out['gem_chain_ok']}"
+                    ), flush=True)
+                else:
+                    c_prov = AgentProvider(resolve_provider_config("gem-cascade", offline_only=True))
+                    c_res = c_prov.run(c_arg, context=context or None)
+                    print(c_res.text, flush=True)
+                continue
+            if low_cmd == "/local-gem" or low_cmd.startswith("/local-gem "):
+                parts_lg = shlex.split(user_line)[1:]
+                if not parts_lg:
+                    print("Usage: /local-gem <binary_path> [model_id]", flush=True)
+                else:
+                    from ablation.zoe_stem.local_gem_bridge import run_standalone_local_binary_analysis
+                    lg_bin = Path(parts_lg[0]).expanduser()
+                    lg_model = parts_lg[1] if len(parts_lg) >= 2 else (cfg.model or "gemma4:e4b")
+                    if not lg_bin.is_file():
+                        print(f"[local-gem] file not found: {lg_bin}", flush=True)
+                    else:
+                        lg_out = run_standalone_local_binary_analysis(lg_bin, model_id=lg_model, cascade=False)
+                        print(json.dumps(lg_out, indent=2) if as_json else (
+                            f"[local-gem] {lg_out['binary']} ({lg_out['model']}) -> tool={lg_out['tool']} "
+                            f"fw={lg_out['firewall']['action']} answer={lg_out['answer']} "
+                            f"A_tau={lg_out['geometry']['a_tau']} Phi_4={lg_out['geometry']['phi4']:.3f} "
+                            f"chain_ok={lg_out['gem_chain_ok']}"
+                        ), flush=True)
+                continue
             if low_cmd == "/help":
-                print("Commands: /app, /partition <q>, /security-os, /kevlar <text>, /cerotto, /sisters, /os, /amazon, /cellgemma, /autonomy, /tiers, /safety, /module, /headless, /exit", flush=True)
+                print("Commands: /models, /model <tag|cascade|auto>, /cascade <bin|q>, /local-gem <bin> [model], /app, /partition <q>, /security-os, /kevlar <text>, /cerotto, /sisters, /os, /amazon, /cellgemma, /autonomy, /tiers, /safety, /module, /headless, /exit", flush=True)
                 continue
             turn_prompt = (
                 f"{user_line}\n\n[BINARY CONTEXT]\n{synth_prompt}"
@@ -2743,7 +2821,7 @@ def cmd_app(args):
             print(f"  - BYO AI CLIs       : {', '.join(snap['byo_agents_available']) or 'none'}")
         return
 
-    server_res = ensure_zoe_app_server(port=zoe_port, headless=True, timeout_s=10.0, no_spawn=dry_run)
+    server_res = ensure_zoe_app_server(port=zoe_port, headless=True, timeout_s=10.0, no_spawn=True) if dry_run else {"ok": True, "launched_now": False, "port": zoe_port}
     gem_lab_dir = Path(__file__).resolve().parent.parent / 'gem-lab'
     if gem_lab_dir.is_dir() and str(gem_lab_dir) not in sys.path:
         sys.path.insert(0, str(gem_lab_dir))
@@ -2756,13 +2834,13 @@ def cmd_app(args):
     session_arg = getattr(args, 'session', None)
     no_agent = bool(getattr(args, 'no_agent', False))
     agent_name = getattr(args, 'agent', None)
-    mode = getattr(args, 'mode', None) or 'zoe-partition'
+    mode = getattr(args, 'mode', None) or 'local-gem'
     escalate_to = getattr(args, 'escalate_to', None) or 'handoff'
-    initial_tab = str(getattr(args, 'tab', 'zoe') or 'zoe').strip().lower()
+    initial_tab = str(getattr(args, 'tab', 'terminal') or 'terminal').strip().lower()
 
     os.environ['ZOE_APP_PORT'] = str(zoe_port)
     os.environ['ZOE_ABLATION_INITIAL_TAB'] = initial_tab
-    os.environ['ZOE_ABLATION_OPEN_ZOE_TAB'] = '1' if initial_tab == 'zoe' else '0'
+    os.environ['ZOE_ABLATION_OPEN_ZOE_TAB'] = '0'
 
     if target or not welcome:
         resolved_target = str(Path(target or Path.cwd()).expanduser().resolve())
@@ -2779,6 +2857,8 @@ def cmd_app(args):
         raw_cmd = [sys.executable, '-m', 'ablation.cli', 'zoe', '--mode', mode]
         if mode == 'zoe-partition':
             raw_cmd.extend(['--escalate-to', escalate_to])
+        if getattr(args, 'model', None):
+            raw_cmd.extend(['--model', str(args.model)])
         raw_cmd.append('--repl')
         agent_cmd = subprocess.list2cmdline(raw_cmd) if os.name == 'nt' else shlex.join(raw_cmd)
         cmd.extend(['--agent-command', agent_cmd])
@@ -2793,9 +2873,29 @@ def cmd_app(args):
             'mode': mode,
             'escalate_to': escalate_to,
             'lab_cli_args': cmd,
+            'gem_workbench_ui': True,
         }
         print(json.dumps(plan, indent=2))
         return
+
+    if toolkit != 'tk':
+        try:
+            from ablation.zoe_stem.ablation_gem_ui import launch_ablation_gem_ui
+
+            rc = launch_ablation_gem_ui(
+                target=target,
+                session_arg=session_arg,
+                mode=mode,
+                model=getattr(args, 'model', None),
+                escalate_to=escalate_to,
+                no_agent=no_agent,
+                agent=agent_name,
+            )
+            if isinstance(rc, int) and rc != 0:
+                raise SystemExit(rc)
+            return
+        except ImportError:
+            pass
 
     rc = lab_cli.main(cmd)
     if isinstance(rc, int) and rc != 0:
@@ -2832,13 +2932,34 @@ def cmd_gui(args):
     elif agent_name:
         cmd.extend(['--agent', agent_name])
     else:
-        raw_cmd = [sys.executable, '-m', 'ablation.cli', 'zoe', '--mode', mode, '--repl']
+        raw_cmd = [sys.executable, '-m', 'ablation.cli', 'zoe', '--mode', mode]
+        if getattr(args, 'model', None):
+            raw_cmd.extend(['--model', str(args.model)])
+        raw_cmd.append('--repl')
         zoe_offline_fn = getattr(launcher, 'zoe_offline_command', None)
         if mode == 'zoe-auto' and callable(zoe_offline_fn) and '--repl' in zoe_offline_fn():
             cmd.append('--zoe-offline')
         else:
             agent_cmd = subprocess.list2cmdline(raw_cmd) if os.name == 'nt' else shlex.join(raw_cmd)
             cmd.extend(['--agent-command', agent_cmd])
+
+    if toolkit != 'tk':
+        try:
+            from ablation.zoe_stem.ablation_gem_ui import launch_ablation_gem_ui
+
+            rc = launch_ablation_gem_ui(
+                target=target,
+                session_arg=session_arg,
+                mode=mode,
+                model=getattr(args, 'model', None),
+                no_agent=no_agent,
+                agent=agent_name,
+            )
+            if isinstance(rc, int) and rc != 0:
+                raise SystemExit(rc)
+            return
+        except ImportError:
+            pass
 
     rc = lab_cli.main(cmd)
     if isinstance(rc, int) and rc != 0:
@@ -3049,6 +3170,56 @@ def cmd_module(args):
         return
 
     raise SystemExit(f"error: unsupported module subcommand: {subcmd}")
+
+
+def cmd_local_gem(args):
+    """Discover downloaded local models or drive ABLATION standalone with local open-weight models + GEM."""
+    from ablation.zoe_stem.local_gem_bridge import (
+        discover_local_model_roster,
+        run_standalone_local_binary_analysis,
+    )
+
+    if getattr(args, 'binary', None):
+        res = run_standalone_local_binary_analysis(
+            Path(args.binary),
+            model_id=getattr(args, 'model', None),
+            cascade=bool(getattr(args, 'cascade', False)),
+            scout_id=getattr(args, 'scout', None),
+            witness_id=getattr(args, 'witness', None),
+            smart_id=getattr(args, 'smart', None),
+            fn_name=getattr(args, 'function', None),
+            session_name=str(getattr(args, 'session', None) or 'ablation-standalone-local'),
+            timeout_s=float(getattr(args, 'timeout', 150.0) or 150.0),
+        )
+        if getattr(args, 'json', False):
+            print(json.dumps(res, indent=2))
+        else:
+            geom = res['geometry']
+            print(
+                f"ABLATION + GEM Standalone ({res['mode']}, external_agent_used=False): "
+                f"{res['binary']} -> tool={res['tool'] or 'NONE'} fw={res['firewall']['action']} "
+                f"answer={res['answer']} A_tau={geom['a_tau']} Phi_4={geom['phi4']:.3f} "
+                f"chain_ok={res['gem_chain_ok']} ({res['gem_session_dir']})"
+            )
+        return
+
+    if getattr(args, 'discover', False) or not getattr(args, 'run_benchmark', False):
+        roster = discover_local_model_roster()
+        if getattr(args, 'json', False):
+            print(json.dumps(roster, indent=2))
+        else:
+            print(f"ABLATION + GEM Local Model Roster: {roster['total_discovered']} discovered "
+                  f"({roster['prebuilt_fast_count']} Prebuilt/Fast, {roster['smart_heavy_count']} Smart/Heavy)")
+            for tier_key, label in (('prebuilt_fast', 'Prebuilt / Fast'), ('smart_heavy', 'Smart / Heavy')):
+                print(f"\n[{label}]")
+                for m in roster[tier_key]:
+                    print(f"  - {m['model_id']:48s} | {m['family']:20s} | {m['backend']:20s} | logprobs={m['supports_logprobs']}")
+        return
+
+    import subprocess
+    runner = Path(__file__).resolve().parents[1] / 'tools' / 'run_ablation_local_models_v1.py'
+    cmd = [sys.executable, str(runner), '--session', str(getattr(args, 'session', None) or 'ablation-local-models-v1')]
+    raise SystemExit(subprocess.call(cmd))
 
 
 def main():
@@ -3748,7 +3919,7 @@ def main():
     p_zoe.add_argument('prompt', nargs='?', default=None, help='question or triage request (optional)')
     p_zoe.add_argument(
         '--mode',
-        choices=['zoe-auto', 'zoe-partition', 'zoe-eliza', 'zoe-local', 'amazon-ergo', 'bedrock', 'anthropic', 'openai', 'gemini', 'cli'],
+        choices=['zoe-auto', 'zoe-partition', 'zoe-eliza', 'zoe-local', 'local-gem', 'gem-cascade', 'amazon-ergo', 'bedrock', 'anthropic', 'openai', 'gemini', 'cli'],
         default=None,
         help='execution mode (default: ABLATION_AGENT_MODE or zoe-auto)',
     )
@@ -3848,10 +4019,11 @@ def main():
         p_gui.add_argument('target', nargs='?', default=None, help='optional binary file or workspace directory')
         p_gui.add_argument(
             '--mode',
-            choices=['zoe-auto', 'zoe-partition', 'zoe-eliza', 'zoe-local', 'amazon-ergo', 'bedrock', 'anthropic', 'openai', 'gemini', 'cli'],
+            choices=['zoe-auto', 'zoe-partition', 'zoe-eliza', 'zoe-local', 'local-gem', 'gem-cascade', 'amazon-ergo', 'bedrock', 'anthropic', 'openai', 'gemini', 'cli'],
             default='zoe-auto',
-            help='embedded Zoe or BYO-agent mode (default: zoe-auto)',
+            help='embedded Zoe or local-model mode (default: zoe-auto)',
         )
+        p_gui.add_argument('--model', default=None, help='explicit local model ID override (e.g. gemma4:e4b, Qwen/Qwen4-35B-A3B)')
         p_gui.add_argument('--agent', default=None, help='optional alternate interactive CLI executable (e.g. agy, claude, codex, opencode, gemini, kimi)')
         p_gui.add_argument('--no-agent', action='store_true', help='launch GUI without embedded AI agent')
         p_gui.add_argument('--toolkit', choices=['auto', 'gtk', 'tk'], default='auto', help='native UI toolkit')
@@ -3868,10 +4040,11 @@ def main():
         p_app.add_argument('target', nargs='?', default=None, help='binary file or directory (defaults to current directory)')
         p_app.add_argument(
             '--mode',
-            choices=['zoe-partition', 'zoe-auto', 'zoe-eliza', 'zoe-local', 'amazon-ergo', 'bedrock', 'anthropic', 'openai', 'gemini', 'cli'],
+            choices=['zoe-partition', 'zoe-auto', 'zoe-eliza', 'zoe-local', 'local-gem', 'gem-cascade', 'amazon-ergo', 'bedrock', 'anthropic', 'openai', 'gemini', 'cli'],
             default='zoe-partition',
-            help='Zoe RE engine mode (default: zoe-partition for 91.26%% token reduction)',
+            help='Zoe RE or standalone local-model mode (default: zoe-partition)',
         )
+        p_app.add_argument('--model', default=None, help='explicit local model ID override (e.g. gemma4:e4b, Qwen/Qwen4-35B-A3B)')
         p_app.add_argument(
             '--escalate-to',
             choices=['handoff', 'agy', 'antigravity', 'codex', 'claude', 'anthropic', 'openai', 'gemini', 'bedrock', 'amazon-ergo', 'cli'],
@@ -3879,7 +4052,7 @@ def main():
             help='BYO-AI escalation target for high-entropy A_tau>=2 cruxes (default: handoff)',
         )
         p_app.add_argument('--zoe-port', type=int, default=8770, help='local Zoe Unified App loopback port (default: 8770)')
-        p_app.add_argument('--tab', choices=['zoe', 'security-os', 'terminal'], default='zoe', help='initial right-side tab (default: zoe)')
+        p_app.add_argument('--tab', choices=['terminal', 'diagnostics', 'record', 'zoe', 'security-os'], default='terminal', help='initial right-side GEM Workbench tab (default: terminal)')
         p_app.add_argument('--welcome', action='store_true', help='show target picker welcome screen instead of opening current directory')
         p_app.add_argument('--status', action='store_true', help='print 5-plane Security OS status without opening GUI')
         p_app.add_argument('--launch-gem-os', choices=['split', 'full', 'portrait', 'phone', 'lts', 'cluster', 'desktop', 'usb'], default=None, help='launch side-by-side GEM OS directly')
@@ -3894,6 +4067,24 @@ def main():
         p_app.add_argument('--session', default=None, help='optional GEM session directory')
         p_app.add_argument('--json', action='store_true', help='emit structured JSON output')
         p_app.set_defaults(func=cmd_app)
+
+    p_local_gem = sub.add_parser(
+        'local-gem',
+        help='ABLATION + GEM standalone local open-weight model discovery, binary analysis, and cross-family cascade',
+    )
+    p_local_gem.add_argument('--discover', action='store_true', help='auto-discover local Ollama/llama.cpp/PyTorch models and capabilities')
+    p_local_gem.add_argument('--binary', default=None, help='analyze a local binary/object/archive standalone with downloaded local models (zero external agent)')
+    p_local_gem.add_argument('--function', default=None, help='optional target function name for relocatable .o sink-arg slicing')
+    p_local_gem.add_argument('--model', default=None, help='local model ID for solo standalone mode (e.g., gemma4:e4b, Qwen/Qwen4-35B-A3B)')
+    p_local_gem.add_argument('--cascade', action='store_true', help='run standalone GEM cross-family cascade (Scout + Witness -> Smart / NO_TRADE)')
+    p_local_gem.add_argument('--scout', default=None, help='override fast scout model ID for --cascade')
+    p_local_gem.add_argument('--witness', default=None, help='override distinct-family witness model ID for --cascade')
+    p_local_gem.add_argument('--smart', default=None, help='override distinct-family smart model ID for --cascade')
+    p_local_gem.add_argument('--timeout', type=float, default=150.0, help='per-model HTTP timeout in seconds')
+    p_local_gem.add_argument('--run-benchmark', action='store_true', help='execute the self-contained 3-regime ABLATION + GEM empirical runner')
+    p_local_gem.add_argument('--session', default='ablation-local-models-v1', help='GEM session name or directory')
+    p_local_gem.add_argument('--json', action='store_true', help='emit structured JSON output')
+    p_local_gem.set_defaults(func=cmd_local_gem)
 
     args = parser.parse_args()
 

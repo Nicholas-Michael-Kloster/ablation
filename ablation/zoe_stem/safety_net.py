@@ -31,7 +31,7 @@ BYO_RISK_NOTICE: str = (
     "at the user's own risk; Ablation supplies the reverse-engineering utility and Zoe agentic safety net."
 )
 
-LOCAL_OFFLINE_MODES: frozenset[str] = frozenset({"zoe-auto", "zoe-eliza", "zoe-local"})
+LOCAL_OFFLINE_MODES: frozenset[str] = frozenset({"zoe-auto", "zoe-eliza", "zoe-local", "local-gem", "gem-cascade"})
 
 SAFETY_BACKGROUND: Tuple[Dict[str, str], ...] = (
     {
