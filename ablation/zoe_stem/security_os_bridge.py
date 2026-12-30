@@ -882,6 +882,47 @@ def probe_security_os_stack(
     }
 
 
+def probe_bicameral_intel_silicon() -> dict[str, Any]:
+    """Read-only probe bridging GEM's 7-plane Bicameral Intel Silicon topology into ABLATION Security OS."""
+    gem_src = Path(os.environ.get("GEM_DASHBOARD_SRC", str(Path.home() / "research" / "LLM-Research-Dashboard" / "src")))
+    if gem_src.is_dir() and str(gem_src) not in sys.path:
+        sys.path.insert(0, str(gem_src))
+    try:
+        from caustic.bicameral_live import probe_bicameral_silicon_topology
+        from caustic.silicon_pack import probe_intel_silicon_budget, probe_pixel_companion
+
+        topo = probe_bicameral_silicon_topology()
+        budget = probe_intel_silicon_budget()
+        pixel = probe_pixel_companion()
+        return {
+            "contract": SECURITY_OS_CONTRACT,
+            "available": True,
+            "topology": topo,
+            "silicon_budget": {
+                "mem_total_mib": (budget.get("host_memory") or {}).get("mem_total_mib", 0),
+                "mem_available_mib": (budget.get("host_memory") or {}).get("mem_available_mib", 0),
+                "vulkan0_ready": bool((budget.get("vulkan0_igpu") or {}).get("vulkan0_ready")),
+                "vulkan0_name": (budget.get("vulkan0_igpu") or {}).get("vulkan0_name", ""),
+                "vulkan0_total_mib": (budget.get("vulkan0_igpu") or {}).get("vulkan0_total_mib", 0),
+                "zero_copy_gguf_count": int(budget.get("zero_copy_gguf_count", 0)),
+            },
+            "pixel_companion": {
+                "connected": bool(pixel.get("connected")),
+                "model": pixel.get("model", ""),
+                "cpu_abi": pixel.get("cpu_abi", ""),
+                "carrier_esim_touched": False,
+            },
+            "constitutional": constitutional_flags(cloud_tokens_used=0),
+        }
+    except Exception as exc:
+        return {
+            "contract": SECURITY_OS_CONTRACT,
+            "available": False,
+            "error": str(exc),
+            "constitutional": constitutional_flags(cloud_tokens_used=0),
+        }
+
+
 __all__ = [
     "ALLOWED_GEM_OS_MODES",
     "ALLOWED_KEVLAR_MODES",
@@ -894,6 +935,7 @@ __all__ = [
     "locate_cerotto",
     "locate_kevlar",
     "locate_zoe_gem_os",
+    "probe_bicameral_intel_silicon",
     "probe_security_os_stack",
     "read_uma_airlock_state",
     "record_cerotto_event",

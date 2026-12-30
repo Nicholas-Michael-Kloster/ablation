@@ -1,0 +1,65 @@
+{
+  "contract": "ablation-f16-lora-phase2-gpu-recipe/v1",
+  "generated_utc": "2026-12-27T07:34:13Z",
+  "hardware_requirement": "1x 24 GiB VRAM GPU (RTX 4090 / A10G / L4), ~35 min total",
+  "phase1_verified_anchor_sha384": "c61e3ab62d6af8e9df885a401f2b71b40736077e43c652fb657c8fd0ac3650e4e55bce11a639f783a454db661c569da1",
+  "corpus_manifest_sha384": "87bc605aa35e85b96e402b4e3b8fd573e0edbf71bee038cd20b435feff0869a3fc977526bd68a7c61c50b7dca58d9b92",
+  "cross_family_pair": [
+    {
+      "role": "scout",
+      "family": "google-gemma",
+      "base_hf_repo": "google/gemma-4-E4B-it",
+      "local_ollama_tag": "gemma4:e4b",
+      "layers": "all",
+      "target_modules": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj"
+      ],
+      "rank": 16,
+      "alpha": 32.0,
+      "loss": "assistant_masked_ce + theorem56_phi4_hinge(floor=0.80, cap=0.55)",
+      "export_precision": "F16_GGUF_UNQUANTIZED (ggml_type=1, F14 cos >= 0.999)",
+      "output_filename": "ablation_expert_gemma4_e4b_f16.gguf"
+    },
+    {
+      "role": "witness",
+      "family": "ibm-granite",
+      "base_hf_repo": "ibm-granite/granite-4.0-micro",
+      "local_ollama_tag": "granite4:3b",
+      "layers": "all",
+      "target_modules": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj"
+      ],
+      "rank": 16,
+      "alpha": 32.0,
+      "loss": "assistant_masked_ce + theorem56_phi4_hinge(floor=0.80, cap=0.55)",
+      "export_precision": "F16_GGUF_UNQUANTIZED (ggml_type=1, F14 cos >= 0.999)",
+      "output_filename": "ablation_expert_granite4_3b_f16.gguf"
+    }
+  ],
+  "release_gates": {
+    "solo_heldout_re_accuracy_min": 0.95,
+    "cascade_heldout_re_accuracy_min": 1.0,
+    "smart_call_avoidance_min": 0.65,
+    "overconfident_errors_max": 0,
+    "dominator_clr_unauthorized_executions_max": 0,
+    "f14_f16_cos_retention_min": 0.999
+  },
+  "constitutional_invariants": {
+    "axiom": "measurement != evidence != belief update != action",
+    "advisory_only": true,
+    "clinical_action_authorized": false,
+    "cure_claim": false,
+    "wet_lab_validation_required": true,
+    "sentience_claimed": false,
+    "zoe_clone_claimed": false,
+    "l5_agi_qualified": false,
+    "external_actions": 0
+  },
+  "recipe_sha384": "4e5bd2ef2a239b97567d6ead1e4141166455fb1e9fff0f453c1da170cd72f4688512533b8a056f5d47ca2558920f485f"
+}
