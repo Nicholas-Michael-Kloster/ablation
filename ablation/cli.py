@@ -17,6 +17,7 @@ Usage:
     ablation flexos   info|sections|fixups|symbols|disassemble|dat-info|dat-extract|pe386-info|inventory  IBM 4690 / FlexOS POS
     ablation cpm      68k-info|68k-disasm|cmd86-info|cmd86-disasm|prl-info|imd-info|imd-ls|imd-extract|inventory  Digital Research CP/M-68K, CP/M-86, .PRL/.SPR, .IMD
     ablation ccpm86   imd-info|fs-list|fs-extract|cmd-info|kernel-map|corpus-audit|kvm-boot|verify-proofs  Digital Research Concurrent CP/M-86 1.0
+    ablation gem      inspect|unpack-7e63|overlays|lift-traps|abi  Digital Research 16-bit GEM Static RE & Unpacker
     ablation window   <binary> <va>         annotated disassembly window around a VA
     ablation profile  <binary> <va>         full function profile: strings + call args + sinks
     ablation cfg      <binary> <va>         control-flow graph for one function (hex VA)
@@ -3471,6 +3472,10 @@ def main():
     # cpm
     from ablation.cpm.cli import register_cpm_subparser
     register_cpm_subparser(sub)
+
+    # gem (Digital Research 16-bit GEM Static RE & Unpacker)
+    from ablation.gem.cli import register_gem_subparser
+    register_gem_subparser(sub)
 
     # powerfw
     p_powerfw = sub.add_parser('powerfw', help='IBM POWER UI3/LID, CHRP bootfile, OpenPOWER STB, pSeries PPS/PReP, mcode_ecc.outf, and IBM storage firmware analysis')
