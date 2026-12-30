@@ -352,16 +352,13 @@ def unpack_memory_bytes(
         ds = uc_.reg_read(x86_const.UC_X86_REG_DS)
         entry: dict[str, Any] = {"ah": ah, "al": al, "dx": dx, "ds": ds}
         if ah == 0x09:
-            buf = bytearray()
             addr = ds * 16 + dx
-            for i in range(512):
-                if addr + i >= RAM_SIZE:
-                    break
-                b = uc_.mem_read(addr + i, 1)[0]
-                if b == 0x24:
-                    break
-                buf.append(b)
-            entry["text"] = buf.decode("ascii", "replace")
+            nread = max(0, min(512, RAM_SIZE - addr))
+            chunk = bytes(uc_.mem_read(addr, nread)) if nread > 0 else b""
+            end = chunk.find(0x24)
+            if end != -1:
+                chunk = chunk[:end]
+            entry["text"] = chunk.decode("ascii", "replace")
             log["prints"].append(entry["text"])
         elif ah == 0x30:
             uc_.reg_write(x86_const.UC_X86_REG_AX, 0x1E03)  # DOS 3.30
