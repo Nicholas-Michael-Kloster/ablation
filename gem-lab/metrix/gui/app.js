@@ -53,22 +53,33 @@ function toggleSelection(id,checked,checkbox){
   if(checked&&selected.size>=25&&!selected.has(id)){checkbox.checked=false;return;}
   if(checked)selected.add(id);else selected.delete(id);updateSelection();
 }
-function mainRow(record,detail){
+const searchIndex=new WeakMap();
+function recordSearchText(record){
+  let cached=searchIndex.get(record);
+  if(cached===undefined){cached=JSON.stringify(record).toLocaleLowerCase();searchIndex.set(record,cached);}
+  return cached;
+}
+function mainRow(record){
   const row=document.createElement("tr");
   const selectCell=document.createElement("td");const checkbox=document.createElement("input");checkbox.type="checkbox";checkbox.checked=selected.has(record.id);checkbox.setAttribute("aria-label",`Select ${record.path}`);checkbox.addEventListener("change",()=>toggleSelection(record.id,checkbox.checked,checkbox));selectCell.append(checkbox);row.append(selectCell);
   row.append(node("td",record.path,"path"),node("td",record.format),node("td",record.architecture),node("td",record.artifact_class),node("td",humanSize(record.size_bytes)));
   row.append(node("td",record.sha256?`${record.sha256.slice(0,16)}…`:"—","hash"));
   const status=document.createElement("td");status.append(badge(record.status));row.append(status);
   const action=document.createElement("td");const button=node("button","Details","details-button");button.type="button";button.setAttribute("aria-expanded","false");
-  button.addEventListener("click",()=>{detail.hidden=!detail.hidden;button.setAttribute("aria-expanded",String(!detail.hidden));button.textContent=detail.hidden?"Details":"Hide";});
+  let detail=null;
+  button.addEventListener("click",()=>{
+    if(!detail){detail=detailRow(record);row.after(detail);}
+    detail.hidden=!detail.hidden;button.setAttribute("aria-expanded",String(!detail.hidden));button.textContent=detail.hidden?"Details":"Hide";
+  });
   action.append(button);row.append(action);return row;
 }
 function render(){
   const terms=state.query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const activeFilters=Object.entries(state.filters).filter(([,value])=>Boolean(value));
   visible=data.artifacts.filter(record=>{
-    const haystack=JSON.stringify(record).toLocaleLowerCase();
-    if(terms.some(term=>!haystack.includes(term)))return false;
-    return Object.entries(state.filters).every(([field,value])=>!value||String(record[field]??"—")===value);
+    if(activeFilters.length&&!activeFilters.every(([field,value])=>String(record[field]??"\u2014")===value))return false;
+    if(terms.length){const haystack=recordSearchText(record);if(terms.some(term=>!haystack.includes(term)))return false;}
+    return true;
   });
   visible.sort((left,right)=>{
     let result;
@@ -81,7 +92,7 @@ function render(){
     return(state.ascending?result:-result)||left.path.localeCompare(right.path);
   });
   body.replaceChildren();const fragment=document.createDocumentFragment();
-  visible.forEach(record=>{const detail=detailRow(record);fragment.append(mainRow(record,detail),detail);});
+  visible.forEach(record=>{fragment.append(mainRow(record));});
   if(!visible.length){const row=document.createElement("tr");const cell=document.createElement("td");cell.colSpan=9;cell.textContent="No artifacts match the current filters.";row.append(cell);fragment.append(row);}
   body.append(fragment);document.getElementById("result-count").textContent=`${visible.length} of ${data.artifacts.length} artifacts`;
   updateSelection();

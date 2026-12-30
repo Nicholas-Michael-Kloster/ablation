@@ -1850,7 +1850,11 @@ class InvestigationWorkspace(Gtk.Box):
         self.breadcrumb_box.show_all()
         self.update_map(node_id)
 
-    def update_map(self, node_id):
+    def update_map(self, node_id, *, force=False):
+        self._pending_map_node_id = node_id
+        if not force and hasattr(self, "map_toggle") and not self.map_toggle.get_active():
+            return
+        self._pending_map_node_id = None
         has_children = any(event["parent_id"] == node_id for event in self.events)
         if has_children:
             parent_id = node_id
@@ -1878,6 +1882,8 @@ class InvestigationWorkspace(Gtk.Box):
         self.gem_caption.set_text(caption)
 
     def export_gem(self):
+        if getattr(self, "_pending_map_node_id", None) is not None:
+            self.update_map(self._pending_map_node_id, force=True)
         scene = self.investigation_gem.scene
         if scene is None or not scene.objects:
             self.show_error(ValueError("No investigation nodes are available for GEM export"))
@@ -1914,6 +1920,8 @@ class InvestigationWorkspace(Gtk.Box):
         self.chart_selector.set_visible(show_map)
         self.map_stack.set_visible(show_map)
         if show_map:
+            if getattr(self, "_pending_map_node_id", None) is not None:
+                self.update_map(self._pending_map_node_id, force=True)
             width = self.investigation_panes.get_allocated_width()
             self.investigation_panes.set_position(max(1, width // 2))
             self.on_chart_changed()
@@ -1992,20 +2000,31 @@ class InvestigationWorkspace(Gtk.Box):
     def compute_matches(self):
         selected_status = self.status.get_active_id()
         terms = self.search.get_text().casefold().split()
+        if not terms and selected_status == "all":
+            return {event["id"] for event in self.events}
         events_by_id = {event["id"]: event for event in self.events}
+        search_cache = getattr(self, "_event_search_cache", None)
+        if search_cache is None:
+            search_cache = {}
+            self._event_search_cache = search_cache
         matches = set()
         for event in self.events:
             if selected_status == "starred" and event["id"] not in self.starred_ids:
                 continue
             if selected_status not in {"all", "starred"} and event["status"] != selected_status:
                 continue
-            haystack = " ".join((
-                json.dumps(event, ensure_ascii=False),
-                STATUS_LABELS.get(event["status"], event["status"]),
-                TYPE_LABELS.get(event["type"], event["type"]),
-            )).casefold()
-            if any(term not in haystack for term in terms):
-                continue
+            if terms:
+                ck = (event["id"], event.get("timestamp_utc"), event["status"], event["type"])
+                haystack = search_cache.get(ck)
+                if haystack is None:
+                    haystack = " ".join((
+                        json.dumps(event, ensure_ascii=False),
+                        STATUS_LABELS.get(event["status"], event["status"]),
+                        TYPE_LABELS.get(event["type"], event["type"]),
+                    )).casefold()
+                    search_cache[ck] = haystack
+                if any(term not in haystack for term in terms):
+                    continue
             current = event["id"]
             while current is not None and current not in matches:
                 matches.add(current)
@@ -2025,40 +2044,43 @@ class InvestigationWorkspace(Gtk.Box):
 
     def reload(self):
         try:
-            self.events = self.session.events()
-            current = self.session.current_state()
+            current, self.events = self.session.investigation_snapshot()
             self.starred_ids = set(current["starred_ids"])
             self.events_signature = self.session.events_path.stat().st_mtime_ns
-            self.store.clear()
-            self.node_iters = {}
-            children = defaultdict(list)
-            for event in self.events:
-                children[event["parent_id"]].append(event)
-            pending = [None]
-            while pending:
-                parent = pending.pop()
-                descendants = children[parent]
-                for event in descendants:
-                    icon = ICON_BY_TYPE.get(event["type"], "p-icon--file")
-                    if event["id"] == self.session.root_id and self.session.target_kind == "directory":
-                        icon = "p-icon--folder"
-                    tooltip = event["label"]
-                    if event["evidence"]:
-                        tooltip += f"\n{event['evidence']}"
-                    self.node_iters[event["id"]] = self.store.append(
-                        self.node_iters.get(parent),
-                        [
-                            event["label"], TYPE_LABELS.get(event["type"], event["type"]),
-                            STATUS_LABELS.get(event["status"], event["status"]),
-                            False, event["id"], icon, tooltip,
-                        ],
-                    )
-                pending.extend(event["id"] for event in reversed(descendants))
+            self._event_search_cache = {}
+            self.tree.set_model(None)
+            try:
+                self.store.clear()
+                self.node_iters = {}
+                children = defaultdict(list)
+                for event in self.events:
+                    children[event["parent_id"]].append(event)
+                pending = [None]
+                while pending:
+                    parent = pending.pop()
+                    descendants = children[parent]
+                    for event in descendants:
+                        icon = ICON_BY_TYPE.get(event["type"], "p-icon--file")
+                        if event["id"] == self.session.root_id and self.session.target_kind == "directory":
+                            icon = "p-icon--folder"
+                        tooltip = event["label"]
+                        if event["evidence"]:
+                            tooltip += f"\n{event['evidence']}"
+                        self.node_iters[event["id"]] = self.store.append(
+                            self.node_iters.get(parent),
+                            [
+                                event["label"], TYPE_LABELS.get(event["type"], event["type"]),
+                                STATUS_LABELS.get(event["status"], event["status"]),
+                                False, event["id"], icon, tooltip,
+                            ],
+                        )
+                    pending.extend(event["id"] for event in reversed(descendants))
+            finally:
+                self.tree.set_model(self.filter_model)
             for node_id in self.expanded_ids:
                 if node_id in self.node_iters:
                     self.tree.expand_row(self.store.get_path(self.node_iters[node_id]), False)
             self.on_filter_changed()
-            current = self.session.current_state()
             node_id = current["selected_id"]
             if node_id in self.node_iters:
                 path = self.store.get_path(self.node_iters[node_id])

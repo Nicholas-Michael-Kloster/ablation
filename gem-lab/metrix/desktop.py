@@ -542,15 +542,43 @@ class TerminalPanel(ttk.Frame):
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.yview_moveto(0.0)
-        for line in range(self.lines):
-            for column in range(self.columns):
-                character = self.screen.buffer[line].get(column)
+        insert_args = []
+        buf = self.screen.buffer
+        lines = self.lines
+        cols = self.columns
+        style_tag = self.style_tag
+        for line in range(lines):
+            row = buf[line]
+            run_chars = []
+            run_tag = None
+            for column in range(cols):
+                character = row.get(column)
                 if character is None:
-                    self.text.insert("end", " ")
+                    ch, tag = " ", None
                 else:
-                    self.text.insert("end", character.data, (self.style_tag(character),))
-            if line + 1 < self.lines:
-                self.text.insert("end", "\n")
+                    ch, tag = character.data, style_tag(character)
+                if tag == run_tag:
+                    run_chars.append(ch)
+                else:
+                    if run_chars:
+                        insert_args.append("".join(run_chars))
+                        insert_args.append((run_tag,) if run_tag is not None else ())
+                    run_chars = [ch]
+                    run_tag = tag
+            if line + 1 < lines:
+                if run_tag is None:
+                    run_chars.append("\n")
+                else:
+                    if run_chars:
+                        insert_args.append("".join(run_chars))
+                        insert_args.append((run_tag,))
+                    run_chars = ["\n"]
+                    run_tag = None
+            if run_chars:
+                insert_args.append("".join(run_chars))
+                insert_args.append((run_tag,) if run_tag is not None else ())
+        if insert_args:
+            self.text.insert("end", *insert_args)
         if self.screen.history.position == self.screen.history.size and not getattr(self.screen.cursor, "hidden", False):
             start = f"{self.screen.cursor.y + 1}.{self.screen.cursor.x}"
             self.text.tag_add("terminal-cursor", start, f"{start} +1c")
@@ -583,6 +611,8 @@ class MetrixDesktop:
         self.status_variable = tk.StringVar(value="Loading corpus…")
         self.agent_variable = tk.StringVar(value="No embedded CLI")
         self.summary_signature = None
+        self.refresh_after_id = None
+        self._record_search_cache = {}
         self.root.title("METRIX Workbench")
         self.root.geometry("1500x900")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -638,6 +668,7 @@ class MetrixDesktop:
         try:
             self.summary = load_summary(self.output)
             self.records = list(load_records(self.output))
+            self._record_search_cache = {}
             self.summary_signature = (self.output / "summary.json").stat().st_mtime_ns
         except (OSError, ValueError, json.JSONDecodeError) as error:
             self.status_variable.set(f"Unable to load output: {error}")
@@ -652,13 +683,16 @@ class MetrixDesktop:
         self.status_variable.set(f"{len(self.records)} artifacts · {self.summary.get('root', '')} · refreshed")
 
     def after_refresh(self):
+        if getattr(self, "closed", False):
+            return
         try:
             signature = (self.output / "summary.json").stat().st_mtime_ns
             if signature != self.summary_signature:
                 self.reload()
         except OSError:
             pass
-        self.root.after(2000, self.after_refresh)
+        if not getattr(self, "closed", False):
+            self.refresh_after_id = self.root.after(2000, self.after_refresh)
 
     def reset_filters(self):
         self.search_variable.set("")
@@ -675,13 +709,24 @@ class MetrixDesktop:
 
     def render_records(self):
         terms = self.search_variable.get().casefold().split()
+        active_filters = [
+            (field, self.filter_variables[field].get())
+            for field, _ in self.FILTER_FIELDS
+            if self.filter_variables[field].get() != "All"
+        ]
         self.visible = []
+        cache = self._record_search_cache
         for record in self.records:
-            haystack = json.dumps(record, ensure_ascii=False).casefold()
-            if any(term not in haystack for term in terms):
+            if active_filters and any(str(record.get(field) or "-") != expected for field, expected in active_filters):
                 continue
-            if any(self.filter_variables[field].get() != "All" and str(record.get(field) or "-") != self.filter_variables[field].get() for field, _ in self.FILTER_FIELDS):
-                continue
+            if terms:
+                rid = record.get("id")
+                haystack = cache.get(rid)
+                if haystack is None:
+                    haystack = json.dumps(record, ensure_ascii=False).casefold()
+                    cache[rid] = haystack
+                if any(term not in haystack for term in terms):
+                    continue
             self.visible.append(record)
         def sort_value(record):
             value = record.get(self.sort_key)
@@ -727,6 +772,12 @@ class MetrixDesktop:
         if getattr(self, "closed", False):
             return
         self.closed = True
+        if self.refresh_after_id is not None:
+            try:
+                self.root.after_cancel(self.refresh_after_id)
+            except tk.TclError:
+                pass
+            self.refresh_after_id = None
         self.terminal.stop()
         try:
             self.root.destroy()

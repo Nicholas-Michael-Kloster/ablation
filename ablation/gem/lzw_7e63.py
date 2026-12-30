@@ -28,6 +28,8 @@ FIRST_CODE = 257
 MAX_CODES = 4096
 MEMORY_STUB = b"\x9c\x55\x56\x8c\xcd\x83\xc5\x10"
 DEFAULT_MAX_OUTPUT_SIZE = 16 * 1024 * 1024  # 16 MiB fail-closed bomb guard
+_SINGLE_BYTES: tuple[bytes, ...] = tuple(bytes((k,)) for k in range(256))
+_BASE_ENCODE_TABLE: dict[bytes, int] = {_SINGLE_BYTES[k]: k for k in range(256)}
 
 
 class FontwareLzwError(ValueError):
@@ -65,14 +67,16 @@ def compress_7e63(payload: bytes, *, clear_interval: int | None = None) -> bytes
     if not payload:
         return header
 
-    table: dict[bytes, int] = {bytes([k]): k for k in range(256)}
+    table: dict[bytes, int] = _BASE_ENCODE_TABLE.copy()
     next_code = FIRST_CODE
     codes: list[int] = []
     since_clear = 0
+    sb = _SINGLE_BYTES
 
-    w = payload[:1]
+    w = sb[payload[0]]
     for b in payload[1:]:
-        wc = w + bytes([b])
+        ch = sb[b]
+        wc = w + ch
         if wc in table:
             w = wc
         else:
@@ -83,10 +87,10 @@ def compress_7e63(payload: bytes, *, clear_interval: int | None = None) -> bytes
                 next_code += 1
             if next_code >= MAX_CODES or (clear_interval and since_clear >= clear_interval):
                 codes.append(CLEAR_CODE)
-                table = {bytes([k]): k for k in range(256)}
+                table = _BASE_ENCODE_TABLE.copy()
                 next_code = FIRST_CODE
                 since_clear = 0
-            w = bytes([b])
+            w = ch
     codes.append(table[w])
     return header + _pack_12bit_le(codes)
 
@@ -132,7 +136,7 @@ def decompress_7e63(
         else:
             break
 
-    table: dict[int, bytes] = {k: bytes([k]) for k in range(256)}
+    table: list[bytes] = list(_SINGLE_BYTES) + [b""] * (MAX_CODES - 256)
     next_code = FIRST_CODE
     out = bytearray()
     prev: bytes | None = None
@@ -142,12 +146,11 @@ def decompress_7e63(
     for idx, code in enumerate(codes):
         used_codes = idx + 1
         if code == CLEAR_CODE:
-            table = {k: bytes([k]) for k in range(256)}
             next_code = FIRST_CODE
             prev = None
             clear_hits += 1
             continue
-        if code in table:
+        if code < next_code and code != CLEAR_CODE:
             entry = table[code]
         elif code == next_code and prev is not None:
             entry = prev + prev[:1]

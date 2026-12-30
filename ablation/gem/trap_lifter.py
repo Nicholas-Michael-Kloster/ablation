@@ -860,14 +860,15 @@ def _lift_raw_fallback(
     int_ef_other = 0
     dos_counter: collections.Counter[str] = collections.Counter()
 
-    # Scan for CD EF (int 0xef) and CD 21 (int 0x21)
+    # Scan for CD EF (int 0xef) and CD 21 (int 0x21) using C-level bytes.find
     n = len(code)
-    i = 0
-    while i + 1 < n:
-        if code[i] == 0xCD and code[i + 1] in (GEM_INT_VECTOR, DOS_INT_VECTOR):
+    i = code.find(b"\xcd", 0, max(0, n - 1))
+    while i != -1:
+        vec = code[i + 1]
+        if vec in (GEM_INT_VECTOR, DOS_INT_VECTOR):
             addr = base_addr + i
             win = code[max(0, i - back_bytes) : i]
-            if code[i + 1] == GEM_INT_VECTOR:
+            if vec == GEM_INT_VECTOR:
                 cx: int | None = None
                 dx: int | None = None
                 bx: int | None = None
@@ -931,9 +932,9 @@ def _lift_raw_fallback(
                         "lift": ann,
                     }
                 )
-            i += 2
+            i = code.find(b"\xcd", i + 2, n - 1)
         else:
-            i += 1
+            i = code.find(b"\xcd", i + 1, n - 1)
 
     annotated = "\n".join(
         f"{s['addr']:06x}  {s['text']}    ; == {s['lift']}" for s in sites
@@ -968,12 +969,13 @@ def lift_raw_16bit_code(
 
     md = cs_mod.Cs(cs_mod.CS_ARCH_X86, cs_mod.CS_MODE_16)
     rows: list[tuple[int, str]] = []
-    # Linear sweep with single-byte resync if an undecodable byte sits between code blocks.
+    # Linear sweep with zero-copy memoryview slicing on invalid opcode resync.
+    mv = memoryview(code)
     pos = 0
     n = len(code)
     while pos < n:
         decoded_any = False
-        for ins in md.disasm(code[pos:], base_addr + pos):
+        for ins in md.disasm(mv[pos:], base_addr + pos):
             decoded_any = True
             text = f"{ins.mnemonic} {ins.op_str}".strip()
             rows.append((ins.address, text))

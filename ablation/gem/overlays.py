@@ -187,9 +187,12 @@ def parse_plink86(data: bytes) -> dict[str, Any] | None:
     mgr_hi = (w0 >> 8) & 0xFF
     thunk_count = 0
     scan = data[pos:img_end]
-    for i in range(max(0, len(scan) - 4)):
-        if scan[i] == 0x9A and scan[i + 3] == mgr_lo and scan[i + 4] == mgr_hi:
+    scan_limit = len(scan) - 4
+    idx_9a = scan.find(b"\x9a", 0, max(0, scan_limit))
+    while idx_9a != -1:
+        if scan[idx_9a + 3] == mgr_lo and scan[idx_9a + 4] == mgr_hi:
             thunk_count += 1
+        idx_9a = scan.find(b"\x9a", idx_9a + 1, scan_limit)
 
     root_bytes = data[hdr:img_end]
     return {
