@@ -1,4 +1,4 @@
-"""CLI for pure-stdlib IBM 4690 / FlexOS .286, .DAT, .386 PE32, and ISO inventory analysis."""
+"""CLI for pure-stdlib IBM 4690 / Digital Research FlexOS static reverse-engineering analysis."""
 from __future__ import annotations
 
 import argparse
@@ -8,14 +8,19 @@ import io
 import json
 from pathlib import Path
 import struct
-import sys
 from typing import BinaryIO
+import zipfile
 
 from ..parsers.iso9660 import ISO9660, ISOEntry, SECTOR_SIZE
 from .cmd286 import (
     FlexOs286Error,
     is_flexos_286,
     parse_flexos_286,
+)
+from .coff386 import (
+    FlexOsCoff386Error,
+    is_flexos_coff386,
+    parse_coff386,
 )
 from .dat import (
     DEFAULT_MAX_FILES,
@@ -26,6 +31,37 @@ from .dat import (
     is_4690_dat,
     parse_4690_dat_stream,
 )
+from .imd import (
+    FlexOsImdError,
+    extract_fat12_files,
+    is_imd,
+    list_fat12_entries,
+    parse_imd,
+    read_fat12_file,
+)
+from .omf86 import (
+    FlexOsOmf86Error,
+    is_l86_library,
+    is_omf86_obj,
+    parse_l86_library,
+    parse_omf86_obj,
+)
+from .sym import (
+    TAXONOMY_CATEGORIES,
+    FlexOsSymError,
+    diff_sym_tables,
+    is_dri_sym,
+    parse_dri_sym,
+)
+from .tac import (
+    FlexOsTacError,
+    detect_postlink_286,
+    is_metaware_tac,
+    parse_metaware_tac,
+)
+
+MAX_ZIP_MEMBER_BYTES = 128 * 1024 * 1024
+MAX_ARCHIVE_NESTING = 4
 
 
 def _emit(payload: dict[str, object]) -> None:
@@ -108,19 +144,84 @@ def _resolve_iso_entry(iso: ISO9660, inner_path: str) -> ISOEntry:
     raise FileNotFoundError(f"Member {inner_path!r} not found inside {iso.path}")
 
 
+def _resolve_zip_info(zf: zipfile.ZipFile, member_path: str, container_label: str) -> zipfile.ZipInfo:
+    norm = member_path.replace("\\", "/").lstrip("/")
+    infos = [info for info in zf.infolist() if not info.is_dir()]
+    for info in infos:
+        if info.filename == norm:
+            return info
+    low = norm.lower()
+    for info in infos:
+        if info.filename.replace("\\", "/").lstrip("/").lower() == low:
+            return info
+    raise FileNotFoundError(f"Member {member_path!r} not found inside {container_label}")
+
+
+def _read_zip_member_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, label: str) -> bytes:
+    if info.file_size > MAX_ZIP_MEMBER_BYTES:
+        raise ValueError(
+            f"ZIP member {label} uncompressed size {info.file_size} exceeds limit {MAX_ZIP_MEMBER_BYTES}"
+        )
+    with zf.open(info, "r") as fh:
+        data = fh.read(MAX_ZIP_MEMBER_BYTES + 1)
+    if len(data) > MAX_ZIP_MEMBER_BYTES:
+        raise ValueError(f"ZIP member {label} exceeds max read bound {MAX_ZIP_MEMBER_BYTES}")
+    return data
+
+
 def _read_input_bytes(spec: str) -> tuple[bytes, str]:
-    if "::" in spec:
-        iso_spec, inner_path = spec.split("::", 1)
-        iso_path = Path(iso_spec)
-        if not iso_path.is_file():
-            raise FileNotFoundError(f"ISO image not found: {iso_path}")
-        with ISO9660(iso_path) as iso:
-            entry = _resolve_iso_entry(iso, inner_path)
-            return iso.read_file(entry), f"{iso_path}::{entry.path}"
-    p = Path(spec)
-    if not p.is_file():
-        raise FileNotFoundError(f"Input file not found: {p}")
-    return p.read_bytes(), str(p)
+    """Read raw bytes from a path, iso::member, zip::member, or nested zip::inner.zip::member."""
+    if "::" not in spec:
+        p = Path(spec)
+        if not p.is_file():
+            raise FileNotFoundError(f"Input file not found: {p}")
+        return p.read_bytes(), str(p)
+
+    parts = spec.split("::")
+    if len(parts) - 1 > MAX_ARCHIVE_NESTING:
+        raise ValueError(
+            f"Archive nesting depth {len(parts) - 1} exceeds limit {MAX_ARCHIVE_NESTING}"
+        )
+
+    root_path = Path(parts[0])
+    if not root_path.is_file():
+        raise FileNotFoundError(f"Container not found: {root_path}")
+
+    # Step 1: Resolve outer container (ZIP or ISO9660 or IMD).
+    if zipfile.is_zipfile(root_path):
+        with zipfile.ZipFile(root_path, "r") as zf:
+            info = _resolve_zip_info(zf, parts[1], str(root_path))
+            current_label = f"{root_path}::{info.filename}"
+            buf = _read_zip_member_bounded(zf, info, current_label)
+    elif root_path.suffix.lower() == ".imd":
+        imd_img = parse_imd(root_path.read_bytes(), source=str(root_path))
+        buf = read_fat12_file(imd_img, parts[1])
+        current_label = f"{root_path}::{parts[1]}"
+    else:
+        with ISO9660(root_path) as iso:
+            entry = _resolve_iso_entry(iso, parts[1])
+            buf = iso.read_file(entry)
+            current_label = f"{root_path}::{entry.path}"
+
+    # Step 2: Traverse any nested ZIP or IMD layers (e.g. outer.zip::inner.zip::member).
+    for inner_member in parts[2:]:
+        bio = io.BytesIO(buf)
+        if zipfile.is_zipfile(bio):
+            bio.seek(0)
+            with zipfile.ZipFile(bio, "r") as izf:
+                info = _resolve_zip_info(izf, inner_member, current_label)
+                current_label = f"{current_label}::{info.filename}"
+                buf = _read_zip_member_bounded(izf, info, current_label)
+        elif is_imd(buf):
+            imd_img = parse_imd(buf, source=current_label)
+            buf = read_fat12_file(imd_img, inner_member)
+            current_label = f"{current_label}::{inner_member}"
+        else:
+            raise ValueError(
+                f"Cannot descend into {inner_member!r}: {current_label} is not a ZIP or IMD container"
+            )
+
+    return buf, current_label
 
 
 def _open_iso_entry_stream(iso: ISO9660, entry: ISOEntry) -> tuple[BinaryIO, int]:
@@ -154,9 +255,8 @@ def _parse_pe32(data: bytes, source: str) -> dict[str, object]:
     num_rva = struct.unpack_from("<I", data, opt_off + 92)[0]
 
     imp_rva = 0
-    imp_size = 0
     if num_rva >= 2 and opt_sz >= 112:
-        imp_rva, imp_size = struct.unpack_from("<II", data, opt_off + 104)
+        imp_rva, _imp_size = struct.unpack_from("<II", data, opt_off + 104)
 
     sec_off = opt_off + opt_sz
     if sec_off + nsec * 40 > len(data):
@@ -372,16 +472,21 @@ def _cmd_disassemble(args: argparse.Namespace) -> int:
 def _cmd_dat_info(args: argparse.Namespace) -> int:
     spec = args.input
     if "::" in spec:
-        iso_spec, inner_path = spec.split("::", 1)
-        iso_path = Path(iso_spec)
-        if not iso_path.is_file():
-            raise FileNotFoundError(f"ISO image not found: {iso_path}")
-        with ISO9660(iso_path) as iso:
-            entry = _resolve_iso_entry(iso, inner_path)
-            stream, size = _open_iso_entry_stream(iso, entry)
-            archive = parse_4690_dat_stream(
-                stream, source=f"{iso_path}::{entry.path}", total_size=size
-            )
+        root_spec = spec.split("::", 1)[0]
+        root_path = Path(root_spec)
+        if not root_path.is_file():
+            raise FileNotFoundError(f"Container not found: {root_path}")
+        if not zipfile.is_zipfile(root_path) and spec.count("::") == 1:
+            inner_path = spec.split("::", 1)[1]
+            with ISO9660(root_path) as iso:
+                entry = _resolve_iso_entry(iso, inner_path)
+                stream, size = _open_iso_entry_stream(iso, entry)
+                archive = parse_4690_dat_stream(
+                    stream, source=f"{root_path}::{entry.path}", total_size=size
+                )
+        else:
+            raw, label = _read_input_bytes(spec)
+            archive = parse_4690_dat_stream(io.BytesIO(raw), source=label, total_size=len(raw))
     else:
         p = Path(spec)
         if not p.is_file():
@@ -396,22 +501,35 @@ def _cmd_dat_info(args: argparse.Namespace) -> int:
 def _cmd_dat_extract(args: argparse.Namespace) -> int:
     spec = args.input
     if "::" in spec:
-        iso_spec, inner_path = spec.split("::", 1)
-        iso_path = Path(iso_spec)
-        if not iso_path.is_file():
-            raise FileNotFoundError(f"ISO image not found: {iso_path}")
-        with ISO9660(iso_path) as iso:
-            entry = _resolve_iso_entry(iso, inner_path)
-            stream, size = _open_iso_entry_stream(iso, entry)
-            source_label = f"{iso_path}::{entry.path}"
+        root_spec = spec.split("::", 1)[0]
+        root_path = Path(root_spec)
+        if not root_path.is_file():
+            raise FileNotFoundError(f"Container not found: {root_path}")
+        if not zipfile.is_zipfile(root_path) and spec.count("::") == 1:
+            inner_path = spec.split("::", 1)[1]
+            with ISO9660(root_path) as iso:
+                entry = _resolve_iso_entry(iso, inner_path)
+                stream, size = _open_iso_entry_stream(iso, entry)
+                source_label = f"{root_path}::{entry.path}"
+                rows = extract_4690_dat(
+                    stream,
+                    args.output,
+                    overwrite=args.overwrite,
+                    skip_compressed=args.skip_compressed,
+                    max_output=args.max_output,
+                    max_files=args.max_files,
+                    total_size=size,
+                    source_name=source_label,
+                )
+        else:
+            raw, source_label = _read_input_bytes(spec)
             rows = extract_4690_dat(
-                stream,
+                raw,
                 args.output,
                 overwrite=args.overwrite,
                 skip_compressed=args.skip_compressed,
                 max_output=args.max_output,
                 max_files=args.max_files,
-                total_size=size,
                 source_name=source_label,
             )
     else:
@@ -447,21 +565,123 @@ def _cmd_pe386_info(args: argparse.Namespace) -> int:
     return 0
 
 
-def _sniff_mz_subformat(head: bytes, total_size: int) -> str:
-    if len(head) >= 0x40 and head[:2] == b"MZ":
-        ext_off = struct.unpack_from("<I", head, 0x3C)[0]
-        if ext_off + 4 <= len(head):
-            sig = head[ext_off : ext_off + 4]
-            if sig == b"PE\x00\x00":
-                return "pe32"
-            if sig[:2] == b"NE":
-                return "os2_ne"
-            if sig[:2] in (b"LX", b"LE"):
-                return "os2_lx"
-        if ext_off + 4 <= total_size:
-            return "mz_or_ext"
-        return "dos_mz"
-    return "other"
+def _cmd_coff386_info(args: argparse.Namespace) -> int:
+    data, label = _read_input_bytes(args.input)
+    img = parse_coff386(data, source=label)
+    _emit(img.to_dict(include_details=args.full))
+    return 0
+
+
+def _cmd_sym_info(args: argparse.Namespace) -> int:
+    data, label = _read_input_bytes(args.input)
+    tbl = parse_dri_sym(data, source=label)
+    _emit(
+        tbl.to_dict(
+            include_entries=not args.no_entries,
+            category_filter=args.category,
+            limit=args.limit,
+        )
+    )
+    return 0
+
+
+def _cmd_sym_diff(args: argparse.Namespace) -> int:
+    old_data, old_label = _read_input_bytes(args.old_input)
+    new_data, new_label = _read_input_bytes(args.new_input)
+    old_tbl = parse_dri_sym(old_data, source=old_label)
+    new_tbl = parse_dri_sym(new_data, source=new_label)
+    diff = diff_sym_tables(old_tbl, new_tbl)
+    _emit(diff.to_dict(include_details=args.full))
+    return 0
+
+
+def _cmd_imd_info(args: argparse.Namespace) -> int:
+    data, label = _read_input_bytes(args.input)
+    img = parse_imd(data, source=label)
+    payload = img.to_dict(include_tracks=args.tracks)
+    if img.bpb and img.bpb.fat12_valid:
+        entries = list_fat12_entries(img, include_dirs=True)
+        payload["fat12_summary"] = {
+            "file_count": sum(1 for e in entries if not e.is_dir),
+            "directory_count": sum(1 for e in entries if e.is_dir),
+            "total_file_bytes": sum(e.size_bytes for e in entries if not e.is_dir),
+        }
+    _emit(payload)
+    return 0
+
+
+def _cmd_imd_ls(args: argparse.Namespace) -> int:
+    data, label = _read_input_bytes(args.input)
+    img = parse_imd(data, source=label)
+    entries = list_fat12_entries(img, include_dirs=args.include_dirs)
+    _emit(
+        {
+            "source": img.source,
+            "sha256": img.sha256,
+            "oem_id": img.bpb.oem_id if img.bpb else "",
+            "boot_sig_hex": img.bpb.boot_sig_hex if img.bpb else "",
+            "boot_sig_class": img.bpb.boot_sig_class if img.bpb else "missing",
+            "entry_count": len(entries),
+            "entries": [e.to_dict() for e in entries],
+        }
+    )
+    return 0
+
+
+def _cmd_imd_extract(args: argparse.Namespace) -> int:
+    data, label = _read_input_bytes(args.input)
+    img = parse_imd(data, source=label)
+    rows = extract_fat12_files(
+        img,
+        args.output,
+        overwrite=args.overwrite,
+        max_output=args.max_output,
+        max_files=args.max_files,
+    )
+    _emit(
+        {
+            "source": img.source,
+            "output_dir": str(args.output),
+            "extracted_count": len(rows),
+            "total_bytes": sum(int(r["bytes_written"]) for r in rows),
+            "files": rows,
+        }
+    )
+    return 0
+
+
+def _cmd_omf_info(args: argparse.Namespace) -> int:
+    data, label = _read_input_bytes(args.input)
+    mod = parse_omf86_obj(data, source=label, strict_checksums=args.strict_checksums)
+    _emit(mod.to_dict(include_records=args.full))
+    return 0
+
+
+def _cmd_l86_info(args: argparse.Namespace) -> int:
+    data, label = _read_input_bytes(args.input)
+    lib = parse_l86_library(data, source=label, strict_checksums=args.strict_checksums)
+    _emit(lib.to_dict(include_details=args.full))
+    return 0
+
+
+def _cmd_tac_info(args: argparse.Namespace) -> int:
+    data, label = _read_input_bytes(args.input)
+    if args.postlink:
+        report = detect_postlink_286(data, source=label)
+        _emit(report.to_dict())
+        return 0
+    if is_metaware_tac(data):
+        info = parse_metaware_tac(data, source=label)
+        _emit(info.to_dict())
+        return 0
+    if is_flexos_286(data):
+        report = detect_postlink_286(data, source=label)
+        _emit(report.to_dict())
+        return 0
+    # Fail closed with FlexOsTacError for unrecognized inputs.
+    info = parse_metaware_tac(data, source=label)
+    _emit(info.to_dict())
+    return 0
 
 
 def _is_fat12_boot(head: bytes) -> bool:
@@ -541,15 +761,153 @@ def _classify_stream_item(
                 "kind": "flexos_286",
                 "size_bytes": size,
                 "variant": img.variant,
+                "postlink_fastload": img.variant == "fastload" and img.header_flags == 0x00,
                 "code_size": len(img.code_bytes),
                 "data_size": len(img.data_bytes),
                 "fixups": len(img.fixups),
                 "rll_symbols": list(img.rll_symbols),
             }
 
+    if size <= 16 * 1024 * 1024 and is_imd(head):
+        stream.seek(0, io.SEEK_SET)
+        full = stream.read(size)
+        imd_img = parse_imd(full, source=label)
+        return {
+            "path": label,
+            "kind": "imd_floppy",
+            "size_bytes": size,
+            "geometry": f"{imd_img.cylinders}/{imd_img.heads}/{imd_img.sectors_per_track}/{imd_img.sector_size}",
+            "boot_sig_hex": imd_img.bpb.boot_sig_hex if imd_img.bpb else "",
+            "boot_sig_class": imd_img.bpb.boot_sig_class if imd_img.bpb else "missing",
+            "oem_id": imd_img.bpb.oem_id if imd_img.bpb else "",
+        }
+
+    if size >= 20 and size <= 16 * 1024 * 1024 and is_flexos_coff386(head, total_size=size):
+        stream.seek(0, io.SEEK_SET)
+        full = stream.read(size)
+        coff = parse_coff386(full, source=label)
+        return {
+            "path": label,
+            "kind": "flexos_coff386",
+            "size_bytes": size,
+            "section_count": len(coff.sections),
+            "fast_load_aligned": coff.fast_load_aligned,
+            "entry": f"0x{coff.optional_header.entry:x}" if coff.optional_header else None,
+        }
+
+    if size >= 10 and size <= 16 * 1024 * 1024 and head[:1] == b"\xa4":
+        stream.seek(0, io.SEEK_SET)
+        full = stream.read(size)
+        if is_l86_library(full):
+            lib = parse_l86_library(full, source=label)
+            return {
+                "path": label,
+                "kind": "dri_l86",
+                "size_bytes": size,
+                "module_count": len(lib.modules),
+                "checksum_errors": lib.checksum_errors,
+            }
+
+    if size >= 5 and size <= 16 * 1024 * 1024 and head[:1] in (b"\x80", b"\x82") and is_omf86_obj(head):
+        stream.seek(0, io.SEEK_SET)
+        full = stream.read(size)
+        mod = parse_omf86_obj(full, source=label)
+        return {
+            "path": label,
+            "kind": "omf86_obj",
+            "size_bytes": size,
+            "module_name": mod.module_name,
+            "publics": len(mod.publics),
+            "externals": len(mod.externals),
+            "all_checksums_valid": mod.all_checksums_valid,
+        }
+
+    if size >= 16 and size <= 64 * 1024 * 1024 and is_metaware_tac(head):
+        stream.seek(0, io.SEEK_SET)
+        full = stream.read(size)
+        tac = parse_metaware_tac(full, source=label)
+        return {
+            "path": label,
+            "kind": "metaware_tac",
+            "size_bytes": size,
+            "package_role": tac.package_role,
+            "is_canonical_metaware_tac": tac.is_canonical_metaware_tac,
+            "shannon_entropy_bits": round(tac.shannon_entropy_bits, 4),
+        }
+
+    if size <= 16 * 1024 * 1024 and is_dri_sym(head):
+        stream.seek(0, io.SEEK_SET)
+        full = stream.read(size)
+        sym_tbl = parse_dri_sym(full, source=label)
+        return {
+            "path": label,
+            "kind": "dri_sym",
+            "size_bytes": size,
+            "total_symbols": len(sym_tbl.entries),
+            "unique_names": sym_tbl.unique_names_count,
+            "segment_blocks": len(sym_tbl.blocks),
+        }
+
     if include_other:
         return {"path": label, "kind": "other", "size_bytes": size}
     return None
+
+
+def _scan_zip_for_inventory(
+    zf: zipfile.ZipFile,
+    prefix: str,
+    *,
+    depth: int,
+    include_other: bool,
+    items: list[dict[str, object]],
+    errors: list[dict[str, str]],
+) -> None:
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        label = f"{prefix}::{info.filename}"
+        try:
+            raw = _read_zip_member_bounded(zf, info, label)
+        except (ValueError, OSError, zipfile.BadZipFile) as err:
+            errors.append({"path": label, "error": str(err)})
+            continue
+
+        if info.filename.lower().endswith(".zip") and depth < 2:
+            bio = io.BytesIO(raw)
+            if zipfile.is_zipfile(bio):
+                bio.seek(0)
+                try:
+                    with zipfile.ZipFile(bio, "r") as izf:
+                        _scan_zip_for_inventory(
+                            izf,
+                            label,
+                            depth=depth + 1,
+                            include_other=include_other,
+                            items=items,
+                            errors=errors,
+                        )
+                except (ValueError, OSError, zipfile.BadZipFile) as err:
+                    errors.append({"path": label, "error": str(err)})
+                continue
+
+        try:
+            row = _classify_stream_item(
+                label, io.BytesIO(raw), len(raw), include_other=include_other
+            )
+            if row is not None:
+                items.append(row)
+        except (
+            FlexOs286Error,
+            FlexOsDatError,
+            FlexOsCoff386Error,
+            FlexOsSymError,
+            FlexOsImdError,
+            FlexOsOmf86Error,
+            FlexOsTacError,
+            ValueError,
+            OSError,
+        ) as err:
+            errors.append({"path": label, "error": str(err)})
 
 
 def _cmd_inventory(args: argparse.Namespace) -> int:
@@ -570,6 +928,20 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
     items: list[dict[str, object]] = []
     errors: list[dict[str, str]] = []
     iso_count = 0
+    zip_count = 0
+
+    _PARSE_ERRORS = (
+        FlexOs286Error,
+        FlexOsDatError,
+        FlexOsCoff386Error,
+        FlexOsSymError,
+        FlexOsImdError,
+        FlexOsOmf86Error,
+        FlexOsTacError,
+        zipfile.BadZipFile,
+        ValueError,
+        OSError,
+    )
 
     for path in files:
         if path.suffix.lower() == ".iso":
@@ -587,9 +959,25 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
                             )
                             if row is not None:
                                 items.append(row)
-                        except (FlexOs286Error, FlexOsDatError, ValueError, OSError) as err:
+                        except _PARSE_ERRORS as err:
                             errors.append({"path": label, "error": str(err)})
-            except (ValueError, OSError) as err:
+            except _PARSE_ERRORS as err:
+                errors.append({"path": str(path), "error": str(err)})
+            continue
+
+        if path.suffix.lower() == ".zip" and zipfile.is_zipfile(path):
+            zip_count += 1
+            try:
+                with zipfile.ZipFile(path, "r") as zf:
+                    _scan_zip_for_inventory(
+                        zf,
+                        str(path),
+                        depth=0,
+                        include_other=args.include_other,
+                        items=items,
+                        errors=errors,
+                    )
+            except _PARSE_ERRORS as err:
                 errors.append({"path": str(path), "error": str(err)})
             continue
 
@@ -601,7 +989,7 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
                 )
             if row is not None:
                 items.append(row)
-        except (FlexOs286Error, FlexOsDatError, ValueError, OSError) as err:
+        except _PARSE_ERRORS as err:
             errors.append({"path": str(path), "error": str(err)})
 
     counts: dict[str, int] = {}
@@ -613,6 +1001,7 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
         {
             "target": str(target),
             "iso_count": iso_count,
+            "zip_count": zip_count,
             "item_count": len(items),
             "counts": dict(sorted(counts.items())),
             "error_count": len(errors),
@@ -626,12 +1015,16 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
 def register_flexos_subparser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentParser:
     parser = subparsers.add_parser(
         "flexos",
-        help="IBM 4690 / FlexOS .286, .DAT, .386 PE32, and ISO inventory analysis",
+        help="IBM 4690 / FlexOS .286, .DAT, .386 COFF/PE32, .SYM, .IMD, OMF-86, .L86, .TAC analysis",
     )
     parser.add_argument(
         "arguments",
         nargs=argparse.REMAINDER,
-        help="info, sections, fixups, symbols, disassemble, dat-info, dat-extract, pe386-info, or inventory arguments",
+        help=(
+            "info, sections, fixups, symbols, disassemble, dat-info, dat-extract, pe386-info, "
+            "coff386-info, sym-info, sym-diff, imd-info, imd-ls, imd-extract, omf-info, "
+            "l86-info, tac-info, or inventory arguments"
+        ),
     )
     parser.set_defaults(func=cmd_flexos)
     return parser
@@ -644,11 +1037,14 @@ def cmd_flexos(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python3 -m ablation.flexos",
-        description="Pure-stdlib IBM 4690 / FlexOS .286, .DAT, .386 PE32, and ISO analysis",
+        description=(
+            "Pure-stdlib IBM 4690 / Digital Research FlexOS reverse-engineering suite "
+            "(.286, .DAT, .386 COFF/PE32, .SYM, .IMD+FAT12, OMF-86 .OBJ, LIB-86 .L86, High C .TAC)"
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_info = sub.add_parser("info", help="inspect a FlexOS .286 binary (supports iso::member)")
+    p_info = sub.add_parser("info", help="inspect a FlexOS .286 binary (supports iso/zip::member)")
     p_info.add_argument("input")
     p_info.add_argument("--full", action="store_true")
     p_info.set_defaults(handler=_cmd_info)
@@ -662,7 +1058,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fix.add_argument("--limit", type=int)
     p_fix.set_defaults(handler=_cmd_fixups)
 
-    p_sym = sub.add_parser("symbols", help="list RLL/SRL symbols and ASCII strings")
+    p_sym = sub.add_parser("symbols", help="list RLL/SRL symbols and ASCII strings from a .286 binary")
     p_sym.add_argument("input")
     p_sym.set_defaults(handler=_cmd_symbols)
 
@@ -691,7 +1087,69 @@ def build_parser() -> argparse.ArgumentParser:
     p_pe.add_argument("input")
     p_pe.set_defaults(handler=_cmd_pe386_info)
 
-    p_inv = sub.add_parser("inventory", help="non-mounting census of an IBM 4690 directory or ISO")
+    p_coff = sub.add_parser(
+        "coff386-info",
+        help="inspect a 1987 FlexOS 386 COFF binary and verify Theorem T6 fast-load alignment",
+    )
+    p_coff.add_argument("input")
+    p_coff.add_argument("--full", action="store_true")
+    p_coff.set_defaults(handler=_cmd_coff386_info)
+
+    p_syminfo = sub.add_parser("sym-info", help="inspect and classify a DRI .SYM symbol table")
+    p_syminfo.add_argument("input")
+    p_syminfo.add_argument("--category", choices=TAXONOMY_CATEGORIES)
+    p_syminfo.add_argument("--limit", type=int)
+    p_syminfo.add_argument("--no-entries", action="store_true")
+    p_syminfo.set_defaults(handler=_cmd_sym_info)
+
+    p_symdiff = sub.add_parser("sym-diff", help="diff two DRI .SYM symbol tables deterministically")
+    p_symdiff.add_argument("old_input")
+    p_symdiff.add_argument("new_input")
+    p_symdiff.add_argument("--full", action="store_true")
+    p_symdiff.set_defaults(handler=_cmd_sym_diff)
+
+    p_imd_info = sub.add_parser("imd-info", help="inspect an ImageDisk .IMD v1.18 floppy image")
+    p_imd_info.add_argument("input")
+    p_imd_info.add_argument("--tracks", action="store_true")
+    p_imd_info.set_defaults(handler=_cmd_imd_info)
+
+    p_imd_ls = sub.add_parser("imd-ls", help="list FAT12 files inside an ImageDisk .IMD image")
+    p_imd_ls.add_argument("input")
+    p_imd_ls.add_argument("--include-dirs", action="store_true")
+    p_imd_ls.set_defaults(handler=_cmd_imd_ls)
+
+    p_imd_ex = sub.add_parser("imd-extract", help="safely extract FAT12 files from an .IMD image")
+    p_imd_ex.add_argument("input")
+    p_imd_ex.add_argument("output")
+    p_imd_ex.add_argument("--overwrite", action="store_true")
+    p_imd_ex.add_argument("--max-output", type=int, default=DEFAULT_MAX_OUTPUT)
+    p_imd_ex.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES)
+    p_imd_ex.set_defaults(handler=_cmd_imd_extract)
+
+    p_omf = sub.add_parser("omf-info", help="inspect an Intel OMF-86 .OBJ object module")
+    p_omf.add_argument("input")
+    p_omf.add_argument("--full", action="store_true")
+    p_omf.add_argument("--strict-checksums", action="store_true")
+    p_omf.set_defaults(handler=_cmd_omf_info)
+
+    p_l86 = sub.add_parser("l86-info", help="inspect a DRI LIB-86 .L86 library archive")
+    p_l86.add_argument("input")
+    p_l86.add_argument("--full", action="store_true")
+    p_l86.add_argument("--strict-checksums", action="store_true")
+    p_l86.set_defaults(handler=_cmd_l86_info)
+
+    p_tac = sub.add_parser(
+        "tac-info",
+        help="classify a MetaWare High C .TAC container or detect POSTLINK fast-load .286 binaries",
+    )
+    p_tac.add_argument("input")
+    p_tac.add_argument("--postlink", action="store_true")
+    p_tac.set_defaults(handler=_cmd_tac_info)
+
+    p_inv = sub.add_parser(
+        "inventory",
+        help="non-mounting census of a FlexOS / IBM 4690 directory, ISO, or ZIP archive",
+    )
     p_inv.add_argument("target")
     p_inv.add_argument("--include-other", action="store_true")
     p_inv.set_defaults(handler=_cmd_inventory)
@@ -704,7 +1162,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.handler(args)
-    except (FlexOs286Error, FlexOsDatError, OSError, ValueError) as error:
+    except (
+        FlexOs286Error,
+        FlexOsDatError,
+        FlexOsCoff386Error,
+        FlexOsSymError,
+        FlexOsImdError,
+        FlexOsOmf86Error,
+        FlexOsTacError,
+        zipfile.BadZipFile,
+        OSError,
+        ValueError,
+    ) as error:
         parser.exit(2, f"error: {error}\n")
 
 
